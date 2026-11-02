@@ -1,0 +1,21 @@
+
+# Scala
+.bsp/
+.metals/
+.bloop/
+metals.sbt
+
+target/
+project/target/
+project/project/
+
+# IDEs
+.idea/
+.vscode/
+
+# Data & logs
+*.log
+data/
+
+# Downloaded by SourceDownloader in build.sbt
+.downloads/

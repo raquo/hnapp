@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /?q=
+Disallow: /status
+Disallow: /api/items/
+Disallow: /filter/
+Disallow: /filters

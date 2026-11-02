@@ -1,0 +1,45 @@
+package hnapp.ingest
+
+import hnapp.model.Comment
+import hnapp.model.Story
+import io.bullet.borer.Json
+
+class AlgoliaSpec extends munit.FunSuite {
+
+  test("hits decode with nulls, missing and unknown fields") {
+    val json =
+      """{"nbHits": 3, "page": 0, "hits": [
+        |  {"objectID": "2", "created_at_i": 1000, "_tags": ["comment"], "comment_text": "hi", "story_id": 1, "parent_id": 1, "points": null, "extra": [1]},
+        |  {"objectID": "1", "created_at_i": 999, "_tags": ["story"], "title": "Show HN: x", "url": null},
+        |  {"created_at_i": 998}
+        |]}""".stripMargin
+    val response = Json.decode(json.getBytes("UTF-8")).to[Algolia.Response].value
+    assertEquals(response.nbHits, 3)
+    assertEquals(response.hits.map(_.objectID), List("2", "1", ""))
+    val items = response.hits.take(2).map(_.toItem)
+    assertEquals(items.map(i => (i.id, i.subkind)), List((2L, "comment"), (1L, "show")))
+  }
+
+  test("only http(s) story links are kept") {
+    def hit(url: String) = Algolia.Hit(objectID = "1", created_at_i = 0L, _tags = List("story"), url = Some(url), title = Some("t"))
+    def story(url: String) = hit(url).toItem.asInstanceOf[Story]
+    val link = story(" HTTPS://example.com/x ")
+    assertEquals((link.url, link.domain, link.subkind), (Some("HTTPS://example.com/x"), Some("example.com"), "link"))
+    for (url <- List("javascript://example.com/%0Aalert(1)", "data://example.com/text/html,x", "ftp://example.com/")) {
+      val item = story(url)
+      assertEquals((item.url, item.domain, item.subkind, item.mainUrl), (None, None, "ask", item.commentsUrl), url)
+    }
+  }
+
+  test("author links are URL-encoded") {
+    val item = Algolia.Hit(objectID = "1", created_at_i = 0L, author = Some("a&b=1#x")).toItem
+    assertEquals(item.authorUrl, "https://news.ycombinator.com/user?id=a%26b%3D1%23x")
+  }
+
+  test("hit text fields are cleaned of invalid XML characters") {
+    val hit = Algolia.Hit(objectID = "1", created_at_i = 0L, _tags = List("comment"), author = Some("a\u0001"),
+      comment_text = Some("x\uD800y"), story_title = Some("s\u0002"))
+    val item = hit.toItem.asInstanceOf[Comment]
+    assertEquals((item.author, item.body, item.storyTitle), (Some("a"), Some("<p>xy</p>"), Some("s")))
+  }
+}

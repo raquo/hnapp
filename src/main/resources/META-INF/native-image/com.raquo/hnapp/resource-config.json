@@ -1,0 +1,9 @@
+{
+  "resources": {
+    "includes": [
+      { "pattern": "^static/.*" },
+      { "pattern": "^templates/.*" },
+      { "pattern": "^db/.*" }
+    ]
+  }
+}
