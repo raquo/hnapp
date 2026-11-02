@@ -90,10 +90,11 @@ class Views(config: Config) {
     else
       Seq.empty[Modifier]
 
-  def errorPage(error: String): String = {
+  /** @param query shown in the search box, so that the user can fix it */
+  def errorPage(error: String, query: Option[String]): String = {
     pageLayoutHtml(Page(title = s"hnapp – $error", ogTitle = "hnapp"))(
       mainTag(
-        renderPageHeader(query = None, showSyntax = false),
+        renderPageHeader(query, showSyntax = false),
         sectionTag(h1(error)),
         raw(footerHtml)
       )
@@ -242,7 +243,7 @@ class Views(config: Config) {
         link(rel := "stylesheet", href := "/css/normalize.css"),
         link(rel := "stylesheet", href := "/css/hnapp.css"),
         // `?new` so that browsers don't use the old single-page app script from their cache
-        script(src := "/js/hnapp.js?new", attr("defer").empty),
+        script(src := "/js/hnapp.js?v3", attr("defer").empty),
         meta(attr("property") := "og:title", content := page.ogTitle),
         meta(attr("property") := "og:description", content := metaDescription),
         meta(attr("property") := "og:site_name", content := "hnapp"),

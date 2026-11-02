@@ -39,9 +39,9 @@ object QueryBench {
     val results = queries.map { (reqs, subs, text) =>
       val query = Query.parse(text)
       val need = page * perPage + 1
-      val sqls = List(ItemRepo.Stories, ItemRepo.Comments).flatMap(SqlBuilder.idsQuery(_, query))
+      val sqls = List(ItemRepo.Stories, ItemRepo.Comments).flatMap(SqlBuilder.idsQueries(_, query))
       val start = System.nanoTime()
-      val ids = sqls.flatMap(repo.searchIds(_, need)).sorted(using Ordering[Long].reverse)
+      val ids = sqls.flatMap(repo.searchIds(_, need)).distinct.sorted(using Ordering[Long].reverse)
       val ms = (System.nanoTime() - start) / 1e6
       val plans = sqls.map { sql =>
         db.withConnection { conn =>

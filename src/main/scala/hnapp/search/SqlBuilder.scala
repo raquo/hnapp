@@ -18,14 +18,15 @@ import java.util.Locale
   */
 object SqlBuilder {
 
-  /** SQL that returns the ids of matching items in the table, newest first, ending with `LIMIT ?`.
-    * None if nothing in the table can match.
+  /** SQL queries that each return ids of matching items in the table, newest first, ending with `LIMIT ?`.
+    * Usually one query; more if the query was split (see `split`). Together they return the newest matching ids:
+    * the caller merges them, without duplicates. Empty if nothing in the table can match.
     */
-  def idsQuery(table: Table[?], query: Query): Option[Sql] =
+  def idsQueries(table: Table[?], query: Query): List[Sql] =
     where(table, query) match {
-      case Cond.Yes => Some(Sql(s"SELECT id FROM ${table.name} ORDER BY id DESC LIMIT ?", Nil))
-      case Cond.No | Cond.Unknown => None
-      case Cond.Expr(cond) => Some(plan(table, query, cond))
+      case Cond.Yes => List(Sql(s"SELECT id FROM ${table.name} ORDER BY id DESC LIMIT ?", Nil))
+      case Cond.No | Cond.Unknown => Nil
+      case Cond.Expr(_) => split(groups(table, query), maxQueries).map(plan(table, _))
     }
 
   /** The value of a condition for all rows of a table, or an SQL expression if it depends on the row */
@@ -83,20 +84,79 @@ object SqlBuilder {
   /** FTS5 query for a word: a phrase of the tokens in it */
   def phrase(word: String): String = "\"" + word.replace("\"", "\"\"") + "\""
 
-  /** Picks one of three ways to get the newest matching ids:
+  /** Picks the way to get the newest matching ids. SQLite's query planner does well with the plain query, except
+    * for words, which are in FTS5 tables that it knows nothing about: FTS5 can only combine words within a single
+    * MATCH, and the planner doesn't know how many rows a word matches. So we handle the words:
     *
-    *  1. Only words (some may be negated): a single FTS5 query, which returns rowids newest first and stops early.
-    *  2. Some group consists only of (positive) words and indexed equalities like `author:x`: the union of those
-    *     index lookups is the outer loop (forced with CROSS JOIN), filtered by the whole condition.
-    *  3. Otherwise walk the table newest first. Fine when matches are common, e.g. `score>100` on stories.
+    *  1. Only words (some may be negated), e.g. `rust | golang -crypto`: a single FTS5 query, which returns rowids
+    *     newest first and stops after a page of them.
+    *  2. Words and other terms: one MATCH for the groups that are only words. Then either
+    *     a. "lookup", if some group of other terms can be found with indexes, e.g. `llm author:x`: the MATCH as
+    *        one subquery, and SQLite plans the rest. It walks the index newest first, and checks each rowid against
+    *        the rowids that the MATCH returns, so it only reads index pages, however many rows the index matches.
+    *     b. "stream" otherwise, e.g. `llm -author:x`: the FTS5 query is the outer loop, newest first (forced with
+    *        CROSS JOIN), and each row it returns is checked against the other terms, until there is a page of
+    *        matches. The lookup would read all rowids of very common words first.
+    *  3. No (positive) words, e.g. `type:show score>10`: the plain query, SQLite plans it.
     *
-    * Without this, SQLite tends to pick 3 for queries with words, which can read the whole comments table.
-    * See CONSTRAINTS.md.
+    * A group that mixes words with other terms, e.g. `author:dang | zstd`, fits none of these, so the query is
+    * split first, see `split`.
+    *
+    * See CONSTRAINTS.md for measurements.
     */
-  private def plan(table: Table[?], query: Query, cond: Sql): Sql = {
-    val fts = s"${table.name}_fts"
-    // Terms of each group that depend on the row. A group that is always true for this table is dropped.
-    val groups: List[List[Either[Term, Sql]]] = query.groups.flatMap { group =>
+  private def plan(table: Table[?], groups: List[Group]): Sql = {
+    val t = table.name
+    val fts = s"${t}_fts"
+    def negativeWord(group: Group) = group match {
+      case List(Left(t)) => t.negate
+      case _ => false
+    }
+    def indexed(item: Either[Term, Sql]) = positiveWord(item) || item.exists(sql => indexedConditions.contains(sql.text))
+    val (ftsGroups, rest) = groups.partition(g => g.nonEmpty && (g.forall(positiveWord) || negativeWord(g)))
+    val positive = ftsGroups.filterNot(negativeWord)
+    val negative = ftsGroups.collect { case List(Left(t)) if t.negate => t }
+
+    if (positive.isEmpty) {
+      // 3. SQLite plans it
+      val cond = combineSql(groups.map(g => combineSql(g.map(sql(table, _)), and = false)), and = true)
+      Sql(s"SELECT id FROM $t WHERE ${cond.text} ORDER BY id DESC LIMIT ?", cond.params)
+    } else {
+      val included = positive.map(_.collect { case Left(t) => phrase(t.value) }.mkString("(", " OR ", ")")).mkString(" AND ")
+      val matchQuery = negative.foldLeft(included)((acc, t) => s"($acc) NOT ${phrase(t.value)}")
+      if (rest.isEmpty) {
+        // 1. FTS only
+        Sql(s"SELECT rowid FROM $fts WHERE $fts MATCH ? ORDER BY rowid DESC LIMIT ?", List(matchQuery))
+      } else {
+        val filters = rest.map { group =>
+          val alternatives = group.map(sql(table, _))
+          Sql(alternatives.map(_.text).mkString("(", " OR ", ")"), alternatives.flatMap(_.params))
+        }
+        val filterText = filters.map(" AND " + _.text).mkString
+        val filterParams = filters.flatMap(_.params)
+        if (rest.exists(g => g.nonEmpty && g.forall(indexed)))
+          // 2b. Lookup
+          Sql(
+            s"SELECT id FROM $t WHERE id IN (SELECT rowid FROM $fts WHERE $fts MATCH ?)$filterText ORDER BY id DESC LIMIT ?",
+            matchQuery :: filterParams
+          )
+        else
+          // 2a. Stream
+          Sql(
+            s"SELECT $fts.rowid FROM $fts CROSS JOIN $t ON $t.id = $fts.rowid WHERE $fts MATCH ?$filterText ORDER BY $fts.rowid DESC LIMIT ?",
+            matchQuery :: filterParams
+          )
+      }
+    }
+  }
+
+  /** The alternatives of a query group that depend on the row: words (kept as terms, for FTS5 queries), and the
+    * SQL of other terms. Alternatives that can't match in this table are left out.
+    */
+  private type Group = List[Either[Term, Sql]]
+
+  /** The groups that depend on the row. A group that is always true for this table is left out. */
+  private def groups(table: Table[?], query: Query): List[Group] =
+    query.groups.flatMap { group =>
       val conds = group.map(t => t -> term(table, t))
       Option.unless(conds.exists(_._2 == Cond.Yes)) {
         conds.collect {
@@ -105,36 +165,50 @@ object SqlBuilder {
         }
       }
     }
-    def positiveWord(item: Either[Term, Sql]) = item.left.exists(!_.negate)
-    val positive = groups.filter(g => g.nonEmpty && g.forall(positiveWord))
-    val negative = groups.collect { case List(Left(t)) if t.negate => t }
 
-    if (positive.nonEmpty && positive.size + negative.size == groups.size) {
-      // 1. FTS only
-      val included = positive.map(_.collect { case Left(t) => phrase(t.value) }.mkString("(", " OR ", ")")).mkString(" AND ")
-      val matchQuery = negative.foldLeft(included)((acc, t) => s"($acc) NOT ${phrase(t.value)}")
-      Sql(s"SELECT rowid FROM $fts WHERE $fts MATCH ? ORDER BY rowid DESC LIMIT ?", List(matchQuery))
-    } else {
-      def indexed(item: Either[Term, Sql]) = positiveWord(item) || item.exists(sql => indexedConditions.contains(sql.text))
-      groups.find(g => g.nonEmpty && g.forall(indexed)) match {
-        case Some(driver) =>
-          // 2. Candidates from indexes
-          val candidates = driver.map {
-            case Left(t) => Sql(s"SELECT rowid FROM $fts WHERE $fts MATCH ?", List(phrase(t.value)))
-            case Right(sql) => Sql(s"SELECT id FROM ${table.name} WHERE ${sql.text}", sql.params)
-          }
-          val t = table.name
-          Sql(
-            s"WITH c(cid) AS (${candidates.map(_.text).mkString(" UNION ")}) SELECT $t.id FROM c CROSS JOIN $t ON $t.id = c.cid" +
-              s" WHERE ${cond.text} ORDER BY $t.id DESC LIMIT ?",
-            candidates.flatMap(_.params) ++ cond.params
-          )
-        case None =>
-          // 3. Scan
-          Sql(s"SELECT id FROM ${table.name} WHERE ${cond.text} ORDER BY id DESC LIMIT ?", cond.params)
-      }
+  private def positiveWord(item: Either[Term, Sql]) = item.left.exists(!_.negate)
+
+  /** At most this many queries per table for a query, see `split`. Each split group doubles the queries, and a query
+    * can have up to 50 such groups. 64 queries take ~15 ms with a warm cache, and read ~1.5 MB cold.
+    */
+  private val maxQueries = 64
+
+  /** Splits a group that mixes positive words with indexed conditions or negated words into two queries, one with
+    * the words and one with the rest, e.g. `ai author:dang | zstd` into `ai zstd` and `ai author:dang`. A query of
+    * either shape is fast (see `plan`), but the mixed group can't go into the FTS5 query, nor be found with an
+    * index, so SQLite would check every row that matches `ai`. Splits further groups like that while there are
+    * at most `maxQueries` queries; any remaining ones stay as they are.
+    *
+    * Not for other conditions, e.g. `score>2000 | ai`: alone, `score>2000` reads the whole table, while with the
+    * common word, the newest matches are found right away.
+    */
+  private def split(groups: List[Group], maxQueries: Int): List[List[Group]] = {
+    def splittable(item: Either[Term, Sql]) = item.fold(_ => true, sql => indexedConditions.contains(sql.text))
+    val i = groups.indexWhere(g => g.exists(positiveWord) && !g.forall(positiveWord) && g.forall(splittable))
+    if (i < 0 || maxQueries < 2)
+      List(groups)
+    else {
+      val (words, rest) = groups(i).partition(positiveWord)
+      List(words, rest).flatMap(g => split(groups.updated(i, g), maxQueries / 2))
     }
   }
+
+  /** SQL for an alternative. A word always depends on the row. */
+  private def sql(table: Table[?], item: Either[Term, Sql]): Sql = item match {
+    case Right(sql) => sql
+    case Left(word) =>
+      term(table, word) match {
+        case Cond.Expr(sql) => sql
+        case cond => throw new IllegalStateException(s"Word $word is $cond")
+      }
+  }
+
+  /** Like `combine`, for conditions that all depend on the row */
+  private def combineSql(parts: List[Sql], and: Boolean): Sql =
+    combine(parts.map(Cond.Expr(_)), and) match {
+      case Cond.Expr(sql) => sql
+      case cond => throw new IllegalStateException(s"$parts combined to $cond")
+    }
 
   /** Conditions that are lookups in an index (see schema.sql) */
   private val indexedConditions = Set("author_lc = ?", "domain = ?", "subkind = ?")

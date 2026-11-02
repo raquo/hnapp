@@ -1,6 +1,8 @@
 package hnapp.db
 
 import hnapp.Resources
+import org.sqlite.ProgressHandler
+import org.sqlite.SQLiteErrorCode
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -23,6 +25,26 @@ class Db(path: String, poolSize: Int) {
   private val permits = new Semaphore(poolSize, true)
 
   Option(Path.of(path).toAbsolutePath.getParent).foreach(Files.createDirectories(_))
+
+  /** When the SQL statements of the current thread must be done, from System.nanoTime. 0 for no limit. */
+  private val deadline = ThreadLocal.withInitial[Long](() => 0L)
+
+  /** Runs `f` with a time limit for the SQL statements it runs on this thread, including the wait for a connection.
+    * A statement that is still running after it fails with Db.TimeLimitExceeded. Only for reads: a write that is
+    * interrupted is rolled back.
+    */
+  def withTimeLimit[A](millis: Long)(f: => A): A = {
+    val previous = deadline.get
+    deadline.set(System.nanoTime() + millis * 1000000)
+    try {
+      f
+    } catch {
+      case e: SQLException if e.getErrorCode == SQLiteErrorCode.SQLITE_INTERRUPT.code =>
+        throw new Db.TimeLimitExceeded(millis)
+    } finally {
+      deadline.set(previous)
+    }
+  }
 
   def withConnection[A](f: Connection => A): A = {
     if (!permits.tryAcquire(Db.acquireTimeoutSeconds, TimeUnit.SECONDS)) {
@@ -80,6 +102,13 @@ class Db(path: String, poolSize: Int) {
     exec(conn, s"PRAGMA busy_timeout = ${Db.busyTimeoutMillis}")
     // SQLite's own page cache per connection. The OS page cache holds more.
     exec(conn, s"PRAGMA cache_size = -${Db.cacheKibPerConnection}")
+    // Called during statements, a non-zero result interrupts the statement (see withTimeLimit)
+    ProgressHandler.setHandler(conn, Db.progressHandlerInterval, new ProgressHandler {
+      override def progress(): Int = {
+        val until = deadline.get
+        if (until != 0 && System.nanoTime() - until > 0) 1 else 0
+      }
+    })
     conn
   }
 
@@ -88,7 +117,12 @@ class Db(path: String, poolSize: Int) {
 }
 
 object Db {
+
+  final class TimeLimitExceeded(millis: Long) extends Exception(s"Database time limit of ${millis}ms exceeded")
+
   private val acquireTimeoutSeconds = 10L
+  /** SQLite VM instructions between deadline checks. A check is a nanoTime() call. */
+  private val progressHandlerInterval = 1000
   private val busyTimeoutMillis = 10000
   private val cacheKibPerConnection = 4096
 }

@@ -25,6 +25,19 @@ class ItemRepoSpec extends munit.FunSuite {
     (result.items.map(_.id), result.hasMoreItems)
   }
 
+  tmp.test("time limit interrupts a slow statement, and the connection works afterwards") { (repo, _) =>
+    // Counts to the limit
+    val counting = Sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM (SELECT i FROM n LIMIT ?)", Nil)
+    val startedAt = System.nanoTime()
+    intercept[Db.TimeLimitExceeded] {
+      repo.withTimeLimit(100)(repo.searchIds(counting, Int.MaxValue))
+    }
+    assert((System.nanoTime() - startedAt) / 1000000 < 2000)
+    // No limit outside of withTimeLimit
+    assertEquals(repo.searchIds(counting, 2000000), List(2000000L))
+    assertEquals(repo.withTimeLimit(1000)(repo.searchIds(counting, 5)), List(5L))
+  }
+
   tmp.test("search merges stories and comments newest first, with pages") { (repo, s) =>
     repo.upsert(List(story(1, "Rust is fast"), comment(2, "<p>I like rust"), story(3, "Go is simple"), comment(4, "Rust again")))
     assertEquals(search(s, "rust"), (List(4L, 2L), true))

@@ -1,25 +1,37 @@
 package hnapp.web
 
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import hnapp.Config
 import hnapp.Resources
 import hnapp.model.Text
 import hnapp.search.Query
 import hnapp.search.Search
 import hnapp.search.SearchResults
+import org.eclipse.jetty.http.HttpStatus
+import org.eclipse.jetty.server.Handler
+import org.eclipse.jetty.server.HttpConfiguration
+import org.eclipse.jetty.server.HttpConnectionFactory
+import org.eclipse.jetty.server.Request
+import org.eclipse.jetty.server.ServerConnector
+import org.eclipse.jetty.server.handler.ErrorHandler
+import org.eclipse.jetty.server.Server as JettyServer
+import org.eclipse.jetty.server.Response as JettyResponse
+import org.eclipse.jetty.util.Callback
+import org.eclipse.jetty.util.thread.VirtualThreadPool
 
-import java.net.InetSocketAddress
 import java.net.URLDecoder
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.time.Instant
-import java.util.concurrent.ExecutorService
+import scala.util.Try
 
-/** Routes, ported from the old Flask app (hnapp.py)
+/** Routes, ported from the old Flask app (hnapp.py), on Jetty.
+  *
+  * Not the JDK's built-in HttpServer: it rejects URLs with characters that should be percent-encoded but
+  * aren't, e.g. `?q=a+|+b`, which Firefox sends when you press Enter in the address bar.
   *
   * @param healthCheck returns (healthy, details) for the /status page
   */
-class Server(config: Config, search: Search, views: Views, executor: ExecutorService, healthCheck: () => (Boolean, String)) {
+class Server(config: Config, search: Search, views: Views, healthCheck: () => (Boolean, String)) {
 
   final private case class Response(
     status: Int,
@@ -33,57 +45,95 @@ class Server(config: Config, search: Search, views: Views, executor: ExecutorSer
       Response(status, "text/html; charset=utf-8", body.getBytes(StandardCharsets.UTF_8), headers)
     def text(status: Int, body: String): Response =
       Response(status, "text/plain; charset=utf-8", body.getBytes(StandardCharsets.UTF_8))
-    def redirect(url: String): Response =
-      Response(302, "text/plain; charset=utf-8", Array.emptyByteArray, List("Location" -> url))
+    def redirect(url: String, status: Int = 302): Response =
+      Response(status, "text/plain; charset=utf-8", Array.emptyByteArray, List("Location" -> url))
   }
 
   private class BadRequest(message: String) extends Exception(message)
 
+  /** `www.` + our host name, which redirects to our host name, e.g. www.hnapp.com to hnapp.com */
+  private val wwwHost: Option[String] =
+    Try(Option(java.net.URI.create(config.hostName).getHost)).toOption.flatten.map("www." + _)
+
   private val cacheHeaders = List("Cache-Control" -> s"public, max-age=${config.cacheTtlSeconds}")
 
-  def start(): HttpServer = {
-    val server = HttpServer.create(new InetSocketAddress(config.port), 0)
-    server.setExecutor(executor)
-    server.createContext("/", exchange => handle(exchange))
+  /** Each request runs on its own virtual thread, so handlers can block on the database */
+  def start(): JettyServer = {
+    val server = new JettyServer(new VirtualThreadPool())
+    val httpConfig = new HttpConfiguration()
+    httpConfig.setSendServerVersion(false)
+    val connector = new ServerConnector(server, new HttpConnectionFactory(httpConfig))
+    connector.setPort(config.port)
+    server.addConnector(connector)
+    server.setHandler(new Handler.Abstract {
+      override def handle(request: Request, response: JettyResponse, callback: Callback): Boolean = {
+        Server.this.handle(request, response, callback)
+        true
+      }
+    })
+    // For requests that Jetty rejects before our handler, e.g. an ambiguous path like `/a/%2e%2e/b` (400).
+    // For most of them, Jetty doesn't keep the URI, so there's no query to show.
+    server.setErrorHandler(new ErrorHandler {
+      override def generateResponse(
+        request: Request,
+        jettyResponse: JettyResponse,
+        code: Int,
+        message: String,
+        cause: Throwable,
+        callback: Callback
+      ): Unit = {
+        val query = Try(Option(request.getHttpURI.getQuery)).toOption.flatten
+        val response = errorResponse(code, s"$code – ${HttpStatus.getMessage(code)}", searchQuery(query))
+        send(request.getMethod, response, jettyResponse, callback)
+      }
+    })
     server.start()
     server
   }
 
-  private def handle(exchange: HttpExchange): Unit = {
+  private def handle(request: Request, jettyResponse: JettyResponse, callback: Callback): Unit = {
     val startedAt = System.nanoTime()
-    val method = exchange.getRequestMethod
-    val path = exchange.getRequestURI.getRawPath
-    val rawQuery = Option(exchange.getRequestURI.getRawQuery)
+    val method = request.getMethod
+    val path = request.getHttpURI.getPath
+    val rawQuery = Option(request.getHttpURI.getQuery)
     val response =
       try {
-        if (method != "GET" && method != "HEAD")
+        if (wwwHost.exists(_.equalsIgnoreCase(Request.getServerName(request))))
+          Response.redirect(config.hostName + request.getHttpURI.getPathQuery, status = 301)
+        else if (method != "GET" && method != "HEAD")
           Response.text(405, "Method Not Allowed")
         else
-          route(path, parseParams(rawQuery), Option(exchange.getRequestHeaders.getFirst("If-None-Match")))
+          route(path, parseParams(rawQuery), Option(request.getHeaders.get("If-None-Match")))
       } catch {
         case e: BadRequest =>
-          errorResponse(400, s"400 – Bad Request: ${e.getMessage}")
+          errorResponse(400, s"400 – Bad Request: ${e.getMessage}", searchQuery(rawQuery))
+        case _: Search.TooSlow =>
+          errorResponse(503, "503 – This search timed out (probably due to query complexity). This is not expected in normal use. Please email me the query.", searchQuery(rawQuery))
         case e: Throwable =>
           System.err.println(s"Error handling $path ${rawQuery.getOrElse("")}:")
           e.printStackTrace()
-          errorResponse(500, "500 – Internal Server Error")
+          errorResponse(500, "500 – Internal Server Error", searchQuery(rawQuery))
       }
-    try {
-      val headers = exchange.getResponseHeaders
-      headers.set("Content-Type", response.contentType)
-      headers.set("Content-Security-Policy", Server.contentSecurityPolicy)
-      response.headers.foreach((k, v) => headers.set(k, v))
-      if (method == "HEAD" || response.body.isEmpty) {
-        exchange.sendResponseHeaders(response.status, -1)
-      } else {
-        exchange.sendResponseHeaders(response.status, response.body.length)
-        exchange.getResponseBody.write(response.body)
-      }
-    } finally {
-      exchange.close()
-    }
+    send(method, response, jettyResponse, callback)
     val millis = (System.nanoTime() - startedAt) / 1000000
     println(s"${Instant.now()} ${response.status} $method $path${rawQuery.fold("")("?" + _)} ${millis}ms")
+  }
+
+  private def send(method: String, response: Response, jettyResponse: JettyResponse, callback: Callback): Unit = {
+    jettyResponse.setStatus(response.status)
+    val headers = jettyResponse.getHeaders
+    headers.put("Content-Type", response.contentType)
+    headers.put("Content-Security-Policy", Server.contentSecurityPolicy)
+    response.headers.foreach((k, v) => headers.put(k, v))
+    if (method == "HEAD") {
+      // The length of the body that GET would return
+      headers.put("Content-Length", response.body.length.toLong)
+      callback.succeeded()
+    } else if (response.body.isEmpty) {
+      callback.succeeded()
+    } else {
+      jettyResponse.write(true, ByteBuffer.wrap(response.body), callback)
+    }
   }
 
   private def route(path: String, params: Map[String, String], ifNoneMatch: Option[String]): Response = path match {
@@ -97,7 +147,7 @@ class Server(config: Config, search: Search, views: Views, executor: ExecutorSer
       else
         Response.text(503, "ingestion is behind\n\n" + details)
     case _ =>
-      staticFile(path).getOrElse(errorResponse(404, "404 – Page Not Found"))
+      staticFile(path).getOrElse(errorResponse(404, "404 – Page Not Found", params.get("q")))
   }
 
   private def searchRoute(path: String, params: Map[String, String], ifNoneMatch: Option[String]): Response = {
@@ -120,7 +170,7 @@ class Server(config: Config, search: Search, views: Views, executor: ExecutorSer
     if (params.get("legacy").contains("1")) {
       // Users who created their filters on the alpha version new.hnapp.com
       // don't expect comments, so we fix it for them
-      Response.redirect(queryUrl(textQuery.map("type:story " + _), format = format))
+      Response.redirect(queryPath(textQuery.map("type:story " + _), format = format))
     } else {
       textQuery match {
         case None =>
@@ -160,11 +210,11 @@ class Server(config: Config, search: Search, views: Views, executor: ExecutorSer
 
   private def searchPageHtml(textQuery: Option[String], result: Option[SearchResults], pageNum: Int, showSyntax: Boolean): String = {
     val urls = Views.Urls(
-      self = queryUrl(textQuery, pageNum),
-      prev = queryUrl(textQuery, (pageNum - 1).max(1)),
-      next = queryUrl(textQuery, pageNum + 1),
-      rss = queryUrl(textQuery, format = "rss"),
-      json = queryUrl(textQuery, format = "json")
+      self = queryPath(textQuery, pageNum),
+      prev = queryPath(textQuery, (pageNum - 1).max(1)),
+      next = queryPath(textQuery, pageNum + 1),
+      rss = queryPath(textQuery, format = "rss"),
+      json = queryPath(textQuery, format = "json")
     )
     val page = Views.Page(
       title = title(textQuery),
@@ -201,8 +251,13 @@ class Server(config: Config, search: Search, views: Views, executor: ExecutorSer
     else
       "HN Firehose"
 
-  private def errorResponse(status: Int, message: String): Response =
-    Response.html(status, views.errorPage(message))
+  /** An HTML page with the search box, which shows `query` so that the user can fix it */
+  private def errorResponse(status: Int, message: String, query: Option[String]): Response =
+    Response.html(status, views.errorPage(message, query))
+
+  /** The `q` param, if there is one that can be decoded */
+  private def searchQuery(rawQuery: Option[String]): Option[String] =
+    Try(parseParams(rawQuery).get("q")).toOption.flatten
 
   private def intParam(params: Map[String, String], name: String, default: Int): Int =
     params.get(name) match {
@@ -210,9 +265,15 @@ class Server(config: Config, search: Search, views: Views, executor: ExecutorSer
       case Some(v) => v.trim.toIntOption.getOrElse(throw new BadRequest(s"bad $name param"))
     }
 
-  /** Compile URL given a query and output format ("", "rss" or "json"), like the old `query_url` */
-  def queryUrl(textQuery: Option[String], pageNum: Int = 1, format: String = ""): String = {
-    val base = s"${config.hostName}/$format"
+  /** Absolute URL, for feeds that are read elsewhere */
+  private def queryUrl(textQuery: Option[String], pageNum: Int = 1, format: String = ""): String =
+    config.hostName + queryPath(textQuery, pageNum, format)
+
+  /** Path and query given a query and output format ("", "rss" or "json"), like the old `query_url`.
+    * Without the host name, so that links in pages also work on localhost or hnapp.fly.dev.
+    */
+  private def queryPath(textQuery: Option[String], pageNum: Int = 1, format: String = ""): String = {
+    val base = s"/$format"
     textQuery match {
       case None => base
       case Some(q) if pageNum == 1 => s"$base?q=${Text.quote(q)}"
@@ -237,15 +298,15 @@ class Server(config: Config, search: Search, views: Views, executor: ExecutorSer
       case _: IllegalArgumentException => throw new BadRequest("malformed URL")
     }
 
+  /** Only files with a known extension, which also rules out directories (`/css` would list its files in dev) */
   private def staticFile(path: String): Option[Response] =
-    if (path.contains("..") || !path.startsWith("/") || path.endsWith("/"))
+    if (path.contains("..") || !path.startsWith("/"))
       None
     else
-      Resources.bytes("static" + path).map { bytes =>
-        val ext = path.drop(path.lastIndexOf('.') + 1).toLowerCase
-        val contentType = Server.contentTypes.getOrElse(ext, "application/octet-stream")
-        Response(200, contentType, bytes, List("Cache-Control" -> "public, max-age=3600"))
-      }
+      for {
+        contentType <- Server.contentTypes.get(path.drop(path.lastIndexOf('.') + 1).toLowerCase)
+        bytes <- Resources.bytes("static" + path)
+      } yield Response(200, contentType, bytes, List("Cache-Control" -> "public, max-age=3600"))
 }
 
 object Server {

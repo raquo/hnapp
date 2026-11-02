@@ -9,7 +9,6 @@ import hnapp.web.Server
 import hnapp.web.Views
 
 import java.time.Duration
-import java.util.concurrent.Executors
 
 object Main {
 
@@ -36,13 +35,11 @@ object Main {
       (healthy, details)
     }
 
-    val executor = Executors.newVirtualThreadPerTaskExecutor()
-    val server = new Server(config, search, new Views(config), executor, healthCheck).start()
+    val server = new Server(config, search, new Views(config), healthCheck).start()
     println(s"hnapp listening on port ${config.port}")
     sys.addShutdownHook {
-      server.stop(1)
+      server.stop()
       ingester.stop()
-      executor.shutdown()
     }
   }
 

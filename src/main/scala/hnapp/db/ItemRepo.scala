@@ -17,10 +17,13 @@ class ItemRepo(db: Db) {
 
   import ItemRepo.*
 
-  /** Ids returned by a query from SqlBuilder.idsQuery, which ends with `LIMIT ?` */
+  /** Ids returned by a query from SqlBuilder.idsQueries, which ends with `LIMIT ?` */
   def searchIds(query: Sql, limit: Int): List[Long] = db.withConnection { conn =>
     select(conn, query.text, query.params :+ limit)(_.getLong(1))
   }
+
+  /** See Db.withTimeLimit */
+  def withTimeLimit[A](millis: Long)(f: => A): A = db.withTimeLimit(millis)(f)
 
   /** Items with these ids that are still in the database, newest first */
   def fetch(storyIds: Seq[Long], commentIds: Seq[Long]): List[Item] = db.withConnection { conn =>

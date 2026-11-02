@@ -12,6 +12,7 @@ class StaticAssetsSpec extends munit.FunSuite {
     maxPage = 10,
     retentionDays = 30,
     cacheTtlSeconds = 60,
+    searchTimeLimitMillis = 3000,
     cacheMaxBytes = 1024,
     ingestEnabled = false
   )

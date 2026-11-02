@@ -1,29 +1,34 @@
-# Fly.io config. Not deployed yet; deployment is still to be discussed, see TODO.md.
-# Needs a volume: fly volumes create hnapp_data --size 2
+# Fly.io config, see README.md "Deployment"
+# Exactly one machine: the SQLite DB is on its volume. Deploy with: fly deploy --ha=false
 app = "hnapp"
-primary_region = "sea"
+primary_region = "yyz"
+# Insurance against an OOM kill; normally unused (see CONSTRAINTS.md).
+# Must come before the first [section], or TOML puts it in that section.
+swap_size_mb = 128
 
 [build]
   dockerfile = "Dockerfile"
 
 [env]
-  HNAPP_HOST_NAME = "https://hnapp.com"
+  # Testing on new.hnapp.com before switching hnapp.com over
+  HNAPP_HOST_NAME = "https://new.hnapp.com"
 
 # The SQLite database (HNAPP_DB_PATH=/data/hnapp.db, set in the Dockerfile)
 [mounts]
   source = "hnapp_data"
   destination = "/data"
+  initial_size = "2gb"
 
 [http_service]
   internal_port = 8080
   force_https = true
-  # The app also ingests data, so keep one machine running (there's constant traffic anyway)
-  auto_stop_machines = "stop"
+  # The app also ingests data, so the machine must keep running
+  auto_stop_machines = "off"
   auto_start_machines = true
   min_machines_running = 1
 
   [[http_service.checks]]
-    grace_period = "5s"
+    grace_period = "10s"
     interval = "30s"
     method = "GET"
     path = "/status"

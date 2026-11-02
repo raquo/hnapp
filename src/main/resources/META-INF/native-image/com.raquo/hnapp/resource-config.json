@@ -3,7 +3,8 @@
     "includes": [
       { "pattern": "^static/.*" },
       { "pattern": "^templates/.*" },
-      { "pattern": "^db/.*" }
+      { "pattern": "^db/.*" },
+      { "pattern": "^org/eclipse/jetty/http/.*\\.properties$" }
     ]
   }
 }

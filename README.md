@@ -95,7 +95,7 @@ Packages in `src/main/scala/hnapp`, each depending only on the ones listed befor
 - `db` – `Db` connection pool, `ItemRepo` and `resources/db/schema.sql`
 - `ingest` – `Algolia` client, `HtmlSanitizer`, `Ingester` jobs that copy items from Algolia into the database
 - `search` – `Query` syntax parser, `SqlBuilder` that translates it into SQL, `Search` with its `MemoryCache`
-- `web` – `Server` routes on top of the JDK's built-in `HttpServer`, `Views` HTML pages, RSS (Atom) and JSON `Feeds`
+- `web` – `Server` routes on top of Jetty (its core API, no servlets), `Views` HTML pages, RSS (Atom) and JSON `Feeds`
 - `hnapp` itself – `Main`, `Config`, `Resources`
 
 

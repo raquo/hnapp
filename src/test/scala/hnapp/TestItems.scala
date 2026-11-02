@@ -19,6 +19,7 @@ object TestItems {
     retentionDays = 30,
     cacheTtlSeconds = 0,
     cacheMaxBytes = 0,
+    searchTimeLimitMillis = 3000,
     ingestEnabled = false
   )
 

@@ -5,3 +5,6 @@ project/project/
 .idea/
 .metals/
 .bloop/
+data/
+.downloads/
+.git/

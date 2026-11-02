@@ -10,7 +10,7 @@ class ViewsSpec extends munit.FunSuite {
 
   private val config = Config(
     hostName = "", port = 0, dbPath = "unused.db", itemsPerPage = 30, maxPage = 10, retentionDays = 30,
-    cacheTtlSeconds = 60, cacheMaxBytes = 1024, ingestEnabled = false
+    cacheTtlSeconds = 60, cacheMaxBytes = 1024, searchTimeLimitMillis = 3000, ingestEnabled = false
   )
 
   private val views = new Views(config)

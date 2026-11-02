@@ -49,11 +49,29 @@ Verified:
   `META-INF/versions/9/`).
 - Nov 1: after the code cleanup, a 1-day ingest run (9K items, all 4 jobs) and the assembly jar work.
   **Not re-verified with the native image since.**
+- Nov 1: deployed to Fly (`hnapp`, region `yyz`, 2 GB volume), for testing on new.hnapp.com. Then switched the
+  web server from the JDK's `HttpServer` to Jetty 12 core, because the JDK one rejects URLs with a raw `|`
+  (Firefox sends them). Tests pass and the assembly jar works.
+- Nov 1: Jetty native image deployed to Fly: starts in 43 ms, raw `|`, `{`, `}`, `^` work (Fly's proxy itself
+  rejects a raw `<`, `>`, `"`, which browsers always encode). 60-day DB: 516 MB, 59,852 stories.
+  RSS 76 MB after a few queries (peak 87 MB during the backfill, JDK server build), page cache ~125 MB, swap 512 MB
+  unused, 20 OS threads. Cold queries on the volume: `hiring | type:job | author:whoishiring` 1.3 s,
+  `llm -author:x` 5.2 s: plan 2, which read all 26,810 `llm` comments (92 MB).
+- Nov 2: query plans reworked (SqlBuilder: words only / lookup / stream / SQLite, no more plan 2), measured on a
+  copy of the 60-day Fly DB with all log queries and 148 synthetic shapes: half the pages overall, no query worse,
+  same ids, see CONSTRAINTS.md. Search time limit of 7 s (503, cached). `llm -author:x` now reads 276 KB.
+  Deployed Nov 2: the time limit works in the native image (`ai author:dang | zstd` on a cold machine: 503 after
+  7.0 s, then served from the cache), and the app now shuts down cleanly on deploys.
+- Nov 2: queries with a group that mixes words with indexed terms or negated words are split into two queries
+  (`ai author:dang | zstd` → `ai zstd` + `ai author:dang`): 108 MB → 0.4 MB, see CONSTRAINTS.md. Swap 512 → 128 MB.
+  Error pages (400, 404, 500, 503, and Jetty's own 400s) are hnapp pages with the query in the search box.
+  The search box shows the page's query after going back or forward (it showed what was typed, from bfcache).
+  Deployed Nov 2: `ai author:dang | zstd` on a just-restarted machine 0.6 s (was a 503 after 7 s); swap 128 MB,
+  52 MB RSS after start.
 
 Open:
-- [ ] Measure on a real Fly volume (16 MiB/s): cold start working set, worst queries
-      (`hiring | type:job | author:whoishiring` reads ~26 MB at 90 days). Consider a query time limit
-      (SQLite has none; e.g. a progress handler or `Statement.cancel` from a timer).
+- [ ] Measure on a real Fly volume (16 MiB/s): cold start working set, worst queries. The worst known now:
+      `score>2000` and `ai score>500`, ~17–23 MB (see CONSTRAINTS.md).
 - [ ] Run a 60-day backfill with the Scala app (expect ~450–550 MB and ~1000 Algolia requests, ~10 min).
       So far 60+ days was only measured with the prototype (at 90 days).
 - [ ] Raising `HNAPP_RETENTION_DAYS` on an existing DB doesn't backfill the older days (the new items cursor is
@@ -78,6 +96,34 @@ Open:
   `min_machines_running = 1`. Maybe `swap_size_mb = 512` as insurance.
 - Backups: Fly keeps 5 daily volume snapshots, and the DB can be rebuilt from Algolia in ~10 minutes.
 - First deploy: the backfill runs automatically. Watch `/status`.
+
+
+## Going live on hnapp.com (prepared Nov 2)
+
+DNS is at DigitalOcean, TTL already 60 s.
+No CAA records yet.
+
+Already works: http → https is a 301 from Fly's proxy (`force_https`), with the path and query kept, so old
+bookmarks and feed URLs keep working. `www.` + the host of `HNAPP_HOST_NAME` is a 301 to `HNAPP_HOST_NAME`
+(in the app: Fly's proxy can't redirect by host), so `http://www.hnapp.com/rss?q=x` → `https://www.hnapp.com/…`
+→ `https://hnapp.com/rss?q=x`.
+
+Before (nothing changes for users):
+1. CAA on hnapp.com: `0 issue "letsencrypt.org"`. It also covers all subdomains (new., www.), so first check
+   that no other subdomain has a cert from another CA.
+2. `fly certs add hnapp.com` and `fly certs add www.hnapp.com`. To get the certs before traffic moves, add the
+   `_acme-challenge` CNAMEs that `fly certs setup <host>` shows (DNS-01), and wait for `fly certs show` → Ready.
+
+Cutover:
+3. fly.toml: `HNAPP_HOST_NAME = "https://hnapp.com"` (feed links, page URLs, the www redirect), then deploy.
+5. Check: `curl -sI http://hnapp.com/rss?q=rust`, `http://www.hnapp.com/?q=rust`, `https://hnapp.com/status`,
+   and `fly logs` for traffic.
+
+After:
+- Keep the old server up for a day or so (clients with stale DNS), then stop it.
+- Maybe: also redirect new.hnapp.com to hnapp.com (it had alpha users, see `legacy=1`); HSTS once https is
+  settled.
+- `/bare` (the old SPA's HTML fragment) is a 404 now. Check the old nginx logs for it before stopping the server.
 
 
 ## Running

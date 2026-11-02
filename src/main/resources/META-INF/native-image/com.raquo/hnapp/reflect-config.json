@@ -1,0 +1,22 @@
+[
+  {
+    "name": "java.lang.Thread",
+    "methods": [
+      { "name": "isVirtual", "parameterTypes": [] },
+      { "name": "ofVirtual", "parameterTypes": [] }
+    ]
+  },
+  {
+    "name": "java.lang.Thread$Builder",
+    "methods": [
+      { "name": "name", "parameterTypes": ["java.lang.String", "long"] },
+      { "name": "factory", "parameterTypes": [] }
+    ]
+  },
+  {
+    "name": "java.util.concurrent.Executors",
+    "methods": [
+      { "name": "newThreadPerTaskExecutor", "parameterTypes": ["java.util.concurrent.ThreadFactory"] }
+    ]
+  }
+]

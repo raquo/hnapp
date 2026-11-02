@@ -4,6 +4,7 @@ ThisBuild / scalaVersion := "3.9.0"
 ThisBuild / organization := "com.raquo"
 
 val borerVersion = "1.19.0"
+val jettyVersion = "12.1.14"
 
 lazy val root = (project in file("."))
   .settings(
@@ -14,6 +15,9 @@ lazy val root = (project in file("."))
       "io.bullet" %% "borer-derivation" % borerVersion,
       "org.xerial" % "sqlite-jdbc" % "3.53.4.0",
       "org.jsoup" % "jsoup" % "1.23.2",
+      "org.eclipse.jetty" % "jetty-server" % jettyVersion,
+      // Jetty logs with slf4j, this prints its messages to stderr
+      "org.eclipse.jetty" % "jetty-slf4j-impl" % jettyVersion,
       "org.scalameta" %% "munit" % "1.3.6" % Test
     ),
     scalacOptions ++= Seq("-deprecation", "-feature", "-Wunused:all"),

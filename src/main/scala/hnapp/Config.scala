@@ -16,6 +16,8 @@ final case class Config(
   cacheTtlSeconds: Int,
   /** Approximate memory limit for cached search results */
   cacheMaxBytes: Long,
+  /** A search that takes longer fails (503), so that a slow query can't hold a database connection for long */
+  searchTimeLimitMillis: Int,
   /** Turn off to work on the UI without hitting Algolia */
   ingestEnabled: Boolean
 )
@@ -35,6 +37,7 @@ object Config {
       retentionDays = int("HNAPP_RETENTION_DAYS", 60),
       cacheTtlSeconds = int("HNAPP_CACHE_TTL_SECONDS", 60),
       cacheMaxBytes = int("HNAPP_CACHE_MAX_MB", 32) * 1024L * 1024L,
+      searchTimeLimitMillis = int("HNAPP_SEARCH_TIME_LIMIT_MS", 7000),
       ingestEnabled = env("HNAPP_INGEST_ENABLED").forall(_ != "false")
     )
   }
