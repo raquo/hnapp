@@ -82,6 +82,15 @@ Verified:
   stories 2–10 days old. Also less often: scores every 20 min instead of 5, new items every 90 s instead of 60.
   Request costs in README.md (~1,800 requests and ~70 MB a day, down from ~3,200 and ~160 MB). Locally on the Nov 2 DB copy: the first front page run changed
   211 of 242 older stories (e.g. "Postgres 19 is late…" 206 → 844 points).
+- Nov 4: concurrency review (not deployed yet). Jetty now runs on platform threads (up to 64): a virtual thread
+  holds its carrier while SQLite runs, and Fly's 1 CPU means one carrier, so one slow search (up to 7 s) held up
+  every request, cached ones and `/status` included (reproduced locally with parallelism 1). A search's queries
+  now share one connection and one read transaction (one consistent snapshot, one wait for the pool). The search
+  time limit starts once the search has a connection, so a burst of requests can't get a normal query cached as
+  "too slow"; if no connection is free within 10 s, it's a 503 that isn't cached.
+  A rollback after a timeout is no longer interrupted by the time limit, and a connection that fails to roll
+  back is closed instead of leaked. API requests time out after 30 s including the body (`HttpRequest.timeout`
+  only covers the headers, so a stalled body could hang all ingest jobs).
 
 Open:
 - [ ] Measure on a real Fly volume (16 MiB/s): cold start working set, worst queries. The worst known now:

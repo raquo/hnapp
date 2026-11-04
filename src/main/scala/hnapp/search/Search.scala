@@ -35,7 +35,7 @@ class Search(repo: ItemRepo, config: Config) {
     require(pageNum >= 1 && pageNum <= config.maxPage, s"Bad page: $pageNum")
     val result = cache.getOrCompute((query, pageNum)) {
       try {
-        Some(repo.withTimeLimit(config.searchTimeLimitMillis)(runUncached(query, pageNum)))
+        Some(repo.withTimeLimit(config.searchTimeLimitMillis)(repo.consistently(runUncached(query, pageNum))))
       } catch {
         case _: Db.TimeLimitExceeded => None
       }

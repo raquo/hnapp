@@ -2,6 +2,7 @@ package hnapp.web
 
 import hnapp.Config
 import hnapp.Resources
+import hnapp.db.Db
 import hnapp.model.Text
 import hnapp.search.Query
 import hnapp.search.Search
@@ -16,7 +17,7 @@ import org.eclipse.jetty.server.handler.ErrorHandler
 import org.eclipse.jetty.server.Server as JettyServer
 import org.eclipse.jetty.server.Response as JettyResponse
 import org.eclipse.jetty.util.Callback
-import org.eclipse.jetty.util.thread.VirtualThreadPool
+import org.eclipse.jetty.util.thread.QueuedThreadPool
 
 import java.net.URLDecoder
 import java.nio.ByteBuffer
@@ -57,9 +58,12 @@ class Server(config: Config, search: Search, views: Views, healthCheck: () => (B
 
   private val cacheHeaders = List("Cache-Control" -> s"public, max-age=${config.cacheTtlSeconds}")
 
-  /** Each request runs on its own virtual thread, so handlers can block on the database */
+  /** Handlers block on the database. Platform threads, not virtual ones: a virtual thread holds on to its carrier
+    * thread while SQLite runs (native code), and there are as many carriers as CPUs, i.e. one on Fly, so a single
+    * slow search would hold up every other request, cached ones and /status included.
+    */
   def start(): JettyServer = {
-    val server = new JettyServer(new VirtualThreadPool())
+    val server = new JettyServer(new QueuedThreadPool(Server.maxThreads))
     val httpConfig = new HttpConfiguration()
     httpConfig.setSendServerVersion(false)
     val connector = new ServerConnector(server, new HttpConnectionFactory(httpConfig))
@@ -107,6 +111,8 @@ class Server(config: Config, search: Search, views: Views, healthCheck: () => (B
       } catch {
         case e: BadRequest =>
           errorResponse(400, s"400 – Bad Request: ${e.getMessage}", searchQuery(rawQuery))
+        case _: Db.Busy =>
+          errorResponse(503, "503 – The server is busy. Please try again in a minute.", searchQuery(rawQuery))
         case _: Search.TooSlow =>
           errorResponse(503, "503 – This search timed out (probably due to query complexity). This is not expected in normal use. Please email me the query.", searchQuery(rawQuery))
         case e: Throwable =>
@@ -310,6 +316,9 @@ class Server(config: Config, search: Search, views: Views, healthCheck: () => (B
 }
 
 object Server {
+
+  /** Requests beyond this wait in Jetty's queue. Most of these threads wait for one of the few database connections. */
+  private val maxThreads = 64
 
   private val contentTypes = Map(
     "css" -> "text/css; charset=utf-8",

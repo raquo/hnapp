@@ -12,6 +12,7 @@ import java.sql.SQLException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import scala.util.Try
 import scala.util.Using
 
 /** SQLite database file with a minimal connection pool. The pool also caps the number of
@@ -26,54 +27,113 @@ class Db(path: String, poolSize: Int) {
 
   Option(Path.of(path).toAbsolutePath.getParent).foreach(Files.createDirectories(_))
 
-  /** When the SQL statements of the current thread must be done, from System.nanoTime. 0 for no limit. */
+  /** Time limit of the current thread's SQL statements in milliseconds, 0 for none. See withTimeLimit. */
+  private val timeLimit = ThreadLocal.withInitial[Long](() => 0L)
+
+  /** When the SQL statements of the current thread must be done, from System.nanoTime. 0 for no limit, or for a
+    * limit that starts once the thread gets a connection.
+    */
   private val deadline = ThreadLocal.withInitial[Long](() => 0L)
 
-  /** Runs `f` with a time limit for the SQL statements it runs on this thread, including the wait for a connection.
-    * A statement that is still running after it fails with Db.TimeLimitExceeded. Only for reads: a write that is
-    * interrupted is rolled back.
+  /** Runs `f` with a time limit for the SQL statements it runs on this thread. The limit starts once the thread
+    * has a connection, so that waiting for one in a burst of requests doesn't count. A statement that is still
+    * running after it fails with Db.TimeLimitExceeded. Only for reads: a write that is interrupted is rolled back.
     */
   def withTimeLimit[A](millis: Long)(f: => A): A = {
-    val previous = deadline.get
-    deadline.set(System.nanoTime() + millis * 1000000)
+    val previousLimit = timeLimit.get
+    val previousDeadline = deadline.get
+    timeLimit.set(millis)
+    deadline.set(if (current.get != null) startDeadline(millis) else 0L)
     try {
       f
     } catch {
       case e: SQLException if e.getErrorCode == SQLiteErrorCode.SQLITE_INTERRUPT.code =>
         throw new Db.TimeLimitExceeded(millis)
     } finally {
-      deadline.set(previous)
+      timeLimit.set(previousLimit)
+      deadline.set(previousDeadline)
     }
   }
 
-  def withConnection[A](f: Connection => A): A = {
+  private def startDeadline(millis: Long): Long = System.nanoTime() + millis * 1000000
+
+  /** Runs `f` with a connection. Nested calls on the same thread reuse it, instead of waiting for another one.
+    * @throws Db.Busy if no connection is free within 10 seconds
+    */
+  def withConnection[A](f: Connection => A): A =
+    Option(current.get) match {
+      case Some(conn) => f(conn)
+      case None => withPooledConnection(f)
+    }
+
+  /** Run `f` in a transaction, committing if it returns normally. Nested in another transaction, it's part of that one.
+    * Also for reads that must see the same version of the data.
+    */
+  def transaction[A](f: Connection => A): A = withConnection { conn =>
+    if (!conn.getAutoCommit) {
+      f(conn)
+    } else {
+      conn.setAutoCommit(false)
+      try {
+        val result = f(conn)
+        conn.commit()
+        conn.setAutoCommit(true)
+        result
+      } finally {
+        // Rolls back if `f` or the commit failed
+        reset(conn)
+      }
+    }
+  }
+
+  /** The connection that the current thread holds */
+  private val current = new ThreadLocal[Connection]
+
+  private def withPooledConnection[A](f: Connection => A): A = {
     if (!permits.tryAcquire(Db.acquireTimeoutSeconds, TimeUnit.SECONDS)) {
-      throw new SQLException(s"No database connection available within ${Db.acquireTimeoutSeconds}s")
+      throw new Db.Busy
     }
     try {
       val conn = Option(idle.poll()).getOrElse(open())
+      current.set(conn)
+      // Within withTimeLimit, its limit starts now (with the first connection, if `f` gets several in turn)
+      if (timeLimit.get != 0 && deadline.get == 0) {
+        deadline.set(startDeadline(timeLimit.get))
+      }
       try {
         f(conn)
       } finally {
-        // Roll back if `transaction` failed
-        if (!conn.getAutoCommit) {
-          conn.rollback()
-          conn.setAutoCommit(true)
+        current.remove()
+        if (reset(conn)) {
+          idle.offer(conn)
+        } else {
+          Try(conn.close())
         }
-        idle.offer(conn)
       }
     } finally {
       permits.release()
     }
   }
 
-  /** Run `f` in a transaction, committing if it returns normally */
-  def transaction[A](f: Connection => A): A = withConnection { conn =>
-    conn.setAutoCommit(false)
-    val result = f(conn)
-    conn.commit()
-    conn.setAutoCommit(true)
-    result
+  /** Roll back an unfinished transaction. Without the time limit, which would interrupt the rollback.
+    * @return false if the connection can't be reused
+    */
+  private def reset(conn: Connection): Boolean = {
+    val previous = deadline.get
+    deadline.set(0L)
+    try {
+      if (!conn.getAutoCommit) {
+        conn.rollback()
+        conn.setAutoCommit(true)
+      }
+      true
+    } catch {
+      case e: SQLException =>
+        System.err.println(s"Closing a database connection that failed to roll back: $e")
+        false
+    } finally {
+      deadline.set(previous)
+    }
   }
 
   /** Apply schema.sql. All of its statements are idempotent. */
@@ -119,6 +179,9 @@ class Db(path: String, poolSize: Int) {
 object Db {
 
   final class TimeLimitExceeded(millis: Long) extends Exception(s"Database time limit of ${millis}ms exceeded")
+
+  /** All connections were in use for too long */
+  final class Busy extends Exception("No database connection available")
 
   private val acquireTimeoutSeconds = 10L
   /** SQLite VM instructions between deadline checks. A check is a nanoTime() call. */

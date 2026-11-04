@@ -25,6 +25,11 @@ class ItemRepo(db: Db) {
   /** See Db.withTimeLimit */
   def withTimeLimit[A](millis: Long)(f: => A): A = db.withTimeLimit(millis)(f)
 
+  /** Runs `f` on one connection, in a transaction, so that its queries see the same version of the data,
+    * and don't each wait for a free connection
+    */
+  def consistently[A](f: => A): A = db.transaction(_ => f)
+
   /** Items with these ids that are still in the database, newest first */
   def fetch(storyIds: Seq[Long], commentIds: Seq[Long]): List[Item] = db.withConnection { conn =>
     def items(table: Table[?], ids: Seq[Long]): List[Item] =

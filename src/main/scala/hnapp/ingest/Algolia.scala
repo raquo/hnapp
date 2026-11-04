@@ -9,13 +9,8 @@ import io.bullet.borer.Json
 import io.bullet.borer.NullOptions.given
 import io.bullet.borer.derivation.MapBasedCodecs.*
 
-import java.net.URI
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
-import java.time.Duration
 import java.time.Instant
 import scala.annotation.tailrec
 import scala.util.Try
@@ -25,10 +20,7 @@ class Algolia {
 
   import Algolia.*
 
-  private val client = HttpClient.newBuilder()
-    .connectTimeout(Duration.ofSeconds(5))
-    .followRedirects(HttpClient.Redirect.NORMAL)
-    .build()
+  private val http = new Http
 
   /** Read all items created in (from, to], newest first, in batches of up to 1000. */
   def itemsCreatedBetween(from: Long, to: Option[Long], tags: String = allTags)(onBatch: List[Hit] => Unit): Unit =
@@ -109,12 +101,7 @@ class Algolia {
     val url = (params ++ fixedParams)
       .map((k, v) => s"$k=${URLEncoder.encode(v, StandardCharsets.UTF_8)}")
       .mkString(baseUrl + "?", "&", "")
-    val request = HttpRequest.newBuilder(URI.create(url))
-      .timeout(Duration.ofSeconds(20))
-      .header("User-Agent", "hnapp (https://github.com/raquo/hnapp)")
-      .GET()
-      .build()
-    val response = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
+    val response = http.get(url)
     if (response.statusCode() != 200) {
       val body = new String(response.body(), StandardCharsets.UTF_8).take(500)
       throw new AlgoliaError(s"Algolia responded with HTTP ${response.statusCode()} to $url: $body")

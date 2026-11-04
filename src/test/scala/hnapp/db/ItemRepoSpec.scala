@@ -38,6 +38,42 @@ class ItemRepoSpec extends munit.FunSuite {
     assertEquals(repo.withTimeLimit(1000)(repo.searchIds(counting, 5)), List(5L))
   }
 
+  tmp.test("time limit in a transaction rolls it back, and nested calls share one connection") { (repo, s) =>
+    val counting = Sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM (SELECT i FROM n LIMIT ?)", Nil)
+    intercept[Db.TimeLimitExceeded] {
+      repo.withTimeLimit(100)(repo.consistently(repo.searchIds(counting, Int.MaxValue)))
+    }
+    // The wait for a connection doesn't count: both of the pool's 2 connections are busy for 500 ms
+    val holding = new java.util.concurrent.CountDownLatch(2)
+    val holders = List.fill(2)(Thread.ofPlatform().start(() => repo.consistently {
+      repo.getState("x")
+      holding.countDown()
+      Thread.sleep(500)
+    }))
+    holding.await()
+    assertEquals(repo.withTimeLimit(200)(repo.consistently(repo.searchIds(counting, 5))), List(5L))
+    holders.foreach(_.join())
+    // The pool has 2 connections: nested calls would run out of them if each took one
+    repo.consistently {
+      repo.consistently {
+        repo.consistently {
+          repo.upsert(List(story(1, "Rust is fast")))
+          repo.setState("x", 1)
+        }
+      }
+      assertEquals(repo.getState("x"), Some(1L))
+    }
+    assertEquals(search(s, "rust"), (List(1L), false))
+    // A failed transaction is rolled back, and the connection works afterwards
+    intercept[IllegalStateException] {
+      repo.consistently {
+        repo.setState("x", 2)
+        throw new IllegalStateException
+      }
+    }
+    assertEquals(repo.getState("x"), Some(1L))
+  }
+
   tmp.test("search merges stories and comments newest first, with pages") { (repo, s) =>
     repo.upsert(List(story(1, "Rust is fast"), comment(2, "<p>I like rust"), story(3, "Go is simple"), comment(4, "Rust again")))
     assertEquals(search(s, "rust"), (List(4L, 2L), true))
