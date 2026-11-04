@@ -13,7 +13,7 @@ Same UI, query syntax, URLs and feed formats.
 
 - SQLite file on a Fly volume, in the 256 MB app machine. Delete data older than 60 days (hourly job).
 - Ingest from Algolia `search_by_date`, as efficiently as possible. No periodic full refresh; story scores are
-  only refreshed for the first 48 h.
+  refreshed for the first 48 h, then daily until 10 days, and while on the front page (Nov 4).
 - Result cache in RAM, so bots and RSS readers don't re-run the same query every few seconds.
 - `page > 10` → 400 (not 404, which would look like a bug).
 - Fly auto-stop is a non-issue (constant traffic).
@@ -29,13 +29,13 @@ Done:
       found from the oldest row; `/status` stats avoid full scans.
 - [x] `SqlBuilder`: per-table 3-valued conditions (skip a table that can't match) and 3 query plans
       (FTS only / index lookups via `CROSS JOIN` / scan), see CONSTRAINTS.md.
-- [x] Ingestion: new items (also the backfill), 48 h scores, settle sweep, retention. Algolia hits without a
-      numeric `objectID` are skipped and logged.
+- [x] Ingestion: new items (also the backfill), 48 h scores, front page scores, 2–10 day sweep, settle, retention.
+      Algolia hits without a numeric `objectID` are skipped and logged.
 - [x] Web: same routes and pages as old, Atom and JSON feeds with ETag / 304, page cap, query length and term
       limits (`Query.maxLength`, `Query.maxTerms`), CSP header, `/status` → 503 if ingestion is 15 min behind.
       The item list is a CSS grid (items are subgrids) instead of a `<table>`, and long words and URLs wrap.
 - [x] Code: `Item` is a sealed trait (`Story` / `Comment`), packages `model` / `db` / `ingest` / `search` / `web`.
-- [x] Tests (49): query parsing, SQL building, `ItemRepo` against a real SQLite file, Algolia decoding,
+- [x] Tests (57): query parsing, SQL building, `ItemRepo` against a real SQLite file, Algolia decoding,
       sanitizer, views, feeds, static assets, and `ServerSpec` (all routes against a temp DB with hand-made items).
       None need Algolia data.
 
@@ -68,6 +68,20 @@ Verified:
   The search box shows the page's query after going back or forward (it showed what was typed, from bfcache).
   Deployed Nov 2: `ai author:dang | zstd` on a just-restarted machine 0.6 s (was a 503 after 7 s); swap 128 MB,
   52 MB RSS after start.
+- Nov 3: live comparison with the old app (`tools/compare_live.py`): page 1 of the 300 top log queries (1,559 subs)
+  on hnapp.com and new.hnapp.com, within the id window both cover. 17 queries: old app 500 after 20 s (its own
+  timeouts). Of the other 283, 142 give the same items; overall 5,477 items in both, 75 only old, 338 only new.
+  The differences, checked against the HN API: the old app's stale scores (most `score>N` differences, and its
+  local comment counts for `comments>N`), the new app matching words inside punctuated tokens (see README),
+  dead / deleted items (each side keeps some that the other never got), and a few items the old scraper missed.
+  Found in the new app: the 48 h score refresh misses stories that HN puts back on the front page later
+  (second chance pool), e.g. "Postgres 19 is late…" 206 points here, 844 on HN, so it's missing from `score>500`;
+  and a 945-point story (49879645, Sep 28) is missing, presumably dead when ingested and restored later.
+- Nov 4: scores of older stories (not deployed yet): a front page job (every 5 min: HN API `topstories`, then the
+  first 200 ids older than 48 h from Algolia by `story_<id>` tags, and stories we don't have) and a daily sweep of
+  stories 2–10 days old. Also less often: scores every 20 min instead of 5, new items every 90 s instead of 60.
+  Request costs in README.md (~1,800 requests and ~70 MB a day, down from ~3,200 and ~160 MB). Locally on the Nov 2 DB copy: the first front page run changed
+  211 of 242 older stories (e.g. "Postgres 19 is late…" 206 → 844 points).
 
 Open:
 - [ ] Measure on a real Fly volume (16 MiB/s): cold start working set, worst queries. The worst known now:
@@ -76,7 +90,12 @@ Open:
       So far 60+ days was only measured with the prototype (at 90 days).
 - [ ] Raising `HNAPP_RETENTION_DAYS` on an existing DB doesn't backfill the older days (the new items cursor is
       already at "now"). Fix if needed: also backfill when the oldest item is much newer than the retention start.
-- [ ] Score refresh for stories older than 48 h, with the cheap `points,num_comments`-only requests.
+- [ ] Stories that were dead when ingested and restored later, and never make the front page, are never fetched
+      (e.g. 49879645). The front page job adds the ones that do.
+- [ ] Merged threads: when dang moves comments to another story, Algolia keeps the old `story_id` / `story_title`
+      on replies that didn't change themselves (top-level comments get the new one), so they show the old story.
+      Seen Nov 2 (50335602 → 50335615). Maybe: when a story's comment count drops a lot, re-read the top-level
+      comments under it, and move their subthreads by `parent_id`. Doesn't affect search.
 - [ ] Dead and deleted items: Algolia drops them, we keep our copy until retention. Maybe: during the 48 h score
       refresh, delete our stories missing from a fully read window (fewer than 1000 hits per request).
 - [ ] Stop words: the old version's stop-word list is still applied to whole query words, but FTS5 has none,
@@ -108,6 +127,33 @@ bookmarks and feed URLs keep working. `www.` + the host of `HNAPP_HOST_NAME` is 
 (in the app: Fly's proxy can't redirect by host), so `http://www.hnapp.com/rss?q=x` → `https://www.hnapp.com/…`
 → `https://hnapp.com/rss?q=x`.
 
+**Blocker: raw `>`, `<`, `"` in old feed URLs.** The old nginx logs have 118,411 requests with a raw `>` in `q`
+(e.g. `/rss?q=score>100`; browsers encode it, so these are feed readers and scripts). Fly's HTTP proxy rejects
+a raw `>`, `<` or `"` before the request reaches the app: plain http → `>`/`<` connection closed with no
+response, `"` an empty 400; https → an empty 400 from Fly. Other raw characters (`|{}^\` and backtick) are fine.
+Jetty itself accepts all of them (checked locally). In the compact export (Jun 2025 – Apr 2026, 10.65M
+requests, decoded, so raw and encoded look the same), 49% of requests have a `>` in `q` (608 distinct queries,
+top: `score>100` 549K), 1.2% a `<` (44 queries, all feed readers), 16% a `"`.
+Raw only, from the old server's current nginx logs (Nov 2): 118,420 of 16.26M search requests (0.73%), all
+raw `>`. 99.9% of them are 8 feed URLs: `/rss?q=score>100` 50K, `score>300` 35K, `score>350` 14K,
+`type:story%20%20score>200` 9.4K, `score>200` 4.1K, `score>50` 2.6K, `webrtc%20comments>1` 1.7K, `score>40` 0.7K.
+By client: Slackbot 72K (1.9% of its requests), Vercel Edge Functions 28K (82% of its requests: someone's app),
+Inoreader 10K, Feedly 5.7K, Gofeed 2.6K. Raw `<` and `"` only in attack probes, which can stay rejected.
+Per feed (`~/code/misc/hnapp/tools/raw_requests.py`; the logs span Jun 2025 – Nov 2026, so ~230 raw requests/day):
+still active are 6 subscriptions: Slack's RSS app `/rss score>100` and `/rss score>300` (every ~20 min),
+Inoreader `type:story  score>200` and `score>40`, Feedly `score>200`, a self-hosted Gofeed `score>50` (1 subscriber
+each). Vercel Edge Functions (24% of the raw requests) stopped on 2025-12-29. Last 30 days: 3,679 raw requests (~120/day), the
+same 6 feeds (Inoreader `score>40` last seen Oct 31).
+Nov 2, 10:41 UTC: the old server (Flask `before_request` in `hnapp.py`) now answers a raw `<`, `>` or `"` with a
+301 to the encoded URL, so that feed readers that save permanent redirects move to URLs that Fly accepts. In a few
+days, export the raw lines again and run `raw_requests.py --from 2026-11-03` (a full day after the change) to see who still uses the raw URLs;
+only those would need the dedicated IPv4.
+Nov 2 after the change: Inoreader got one 301 (10:54) and then stopped requesting `type:story%20%20score>200` raw,
+so it most likely moved to the encoded URL (`score>40` hadn't been fetched since Oct 31). Slack (both feeds) and Feedly
+(`score>200`) kept requesting the raw URLs after their 301s; Gofeed got its first 301 at 23:03. On shared IPv4, Fly has to parse HTTP
+to route, so the fix needs a dedicated IPv4 (~$2/month): port 80 as raw TCP to a second port in the app that
+answers everything with a 301 to `HNAPP_HOST_NAME` + the path, percent-encoded. Not done yet.
+
 Before (nothing changes for users):
 1. CAA on hnapp.com: `0 issue "letsencrypt.org"`. It also covers all subdomains (new., www.), so first check
    that no other subdomain has a cert from another CA.
@@ -121,8 +167,8 @@ Cutover:
 
 After:
 - Keep the old server up for a day or so (clients with stale DNS), then stop it.
-- Maybe: also redirect new.hnapp.com to hnapp.com (it had alpha users, see `legacy=1`); HSTS once https is
-  settled.
+- Remove new.hnapp.com (only used for testing). No HSTS (not worth it for a free service without personal data).
+- CAA can be added any time: it only limits issuing new certs, and Fly's renewals are Let's Encrypt too.
 - `/bare` (the old SPA's HTML fragment) is a 404 now. Check the old nginx logs for it before stopping the server.
 
 

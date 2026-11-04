@@ -20,6 +20,14 @@ class AlgoliaSpec extends munit.FunSuite {
     assertEquals(items.map(i => (i.id, i.subkind)), List((2L, "comment"), (1L, "show")))
   }
 
+  test("id lookups are an OR of story_<id> tags, within the request line limit") {
+    assertEquals(Algolia.idTags("story", List(1L, 22L)), "story,(story_1,story_22)")
+    // Algolia rejects request lines over 4094 bytes. With 9-digit ids (HN is at 50M now), the other params take ~300.
+    val tags = Algolia.idTags("story", List.fill(Algolia.maxIdsPerRequest)(999999999L))
+    val encoded = java.net.URLEncoder.encode(tags, java.nio.charset.StandardCharsets.UTF_8)
+    assert(encoded.length + 300 < 4094, encoded.length)
+  }
+
   test("only http(s) story links are kept") {
     def hit(url: String) = Algolia.Hit(objectID = "1", created_at_i = 0L, _tags = List("story"), url = Some(url), title = Some("t"))
     def story(url: String) = hit(url).toItem.asInstanceOf[Story]

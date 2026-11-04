@@ -51,23 +51,39 @@ All jobs run on one thread and only upsert, so two instances running at once (e.
 
 | Job | Every | What it does |
 |---|---|---|
-| new items | 1 min | Items created since the newest one we have, minus 5 minutes for items that Algolia indexed late. On an empty DB this is the backfill. |
-| scores | 5 min | Points, comment counts and titles of stories from the last 48 h, which is when they change. Older stories keep their last values. |
+| new items | 90 s | Items created since the newest one we have, minus 5 minutes for items that Algolia indexed late. On an empty DB this is the backfill. |
+| scores | 20 min | Points, comment counts and titles of stories from the last 48 h, which is when they change most. |
+| front page | 5 min | The same for older stories that are on HN's front page or the next pages (`topstories` from the official HN API, up to 500 ids, of which the first 200 older than 48 h): HN's second chance pool puts some stories there days later, where they get most of their points. Also adds the stories on it that we don't have, e.g. ones that were dead when the new items job read them and were restored later. |
+| sweep | 1 day | The same for stories 2–10 days old, for late votes and comments. Older stories keep their last values, unless they make the front page. |
 | settle | 1 h | Re-reads items created 2–3 h ago, once HN's 2-hour edit window has closed. |
 | retention | 1 h | Deletes items older than `HNAPP_RETENTION_DAYS`. |
 
 `/status` returns 503 if the new items job hasn't succeeded for 15 minutes, so that Fly's health check notices.
 
 Algolia was chosen over the official HN API, which the old version scraped item by item: one Algolia request
-returns up to 1000 items with current points, comment counts and story titles. Dead and deleted items are not
+returns up to 1000 items with current points, comment counts and story titles. The HN API is only used for the
+list of front page ids, whose scores then come from Algolia in one request of up to 200 ids. Dead and deleted items are not
 handled: Algolia drops them, but we keep our copy until it's deleted by retention.
+
+Requests per day, measured Nov 4 (with `attributesToRetrieve` limited to what each job needs; new items and
+settle at a quiet hour, so busier hours are bigger):
+
+| Job | Requests per run | Size per run | Runs per day | Per day |
+|---|---|---|---|---|
+| new items (the last ~6.5 min, ~55 items) | 1 | ~27 KB | 960 | 960 requests, ~26 MB |
+| scores (0–48 h, ~2,350 stories) | 3 pages of 1000 | ~340 KB | 72 | 216 requests, ~24 MB |
+| front page (200 of ~240 older ids) | 1 HN API + 1 Algolia | ~4.5 KB + ~34 KB | 288 | 576 requests, ~11 MB |
+| sweep (2–10 days, ~7,700 stories) | 8 pages of 1000 | ~1.1 MB | 1 | 8 requests, ~1.1 MB |
+| settle (items 2–3 h old, ~250–600) | 1 | ~0.15–0.35 MB | 24 | 24 requests, ~6 MB |
+| total | | | | ~1,800 requests, ~70 MB |
 
 
 ## Differences from the old version
 
 Fixed:
-- Scores are kept up to date for 48 hours. The old version only refreshed the newest and front-page stories,
-  so `score>N` feeds missed stories that got their points later.
+- Scores are kept up to date for 48 hours (every 20 minutes), then daily until 10 days, and every 5 minutes for
+  older stories on the front page or the next pages. The old version only refreshed the newest and front-page stories, so `score>N` feeds
+  missed stories that got their points later.
 - Comment counts come from the source instead of being counted locally, which drifted.
 - Comments always have their story title, instead of "(unknown story)".
 - `x a | b | c` means `x (a | b | c)`. The old version dropped `c`.
@@ -80,6 +96,9 @@ words people searched for in the old logs):
   mostly good ones (`llm` now also matches `llms`). Some forms no longer match each other, e.g. `die` / `died`.
 - Words with punctuation match as a phrase, so `node.js` also matches "Node JS" and "node-js", where the old
   version only matched the exact spelling.
+- Words joined by punctuation in the text are found on their own: `scala` matches "Scala/Akka", `angular` matches
+  "Angular.js", and `newest` matches a link shown as "news.ycombinator.com/newest". The old version kept such
+  tokens whole (as a path, host or URL), so it didn't.
 - Only the visible text of comments is searched, not the link URLs in their HTML.
 
 Kept the same on purpose: `author:` is case-insensitive, `host:` ignores `www.`, `-host:x` doesn't match items
@@ -93,7 +112,7 @@ Packages in `src/main/scala/hnapp`, each depending only on the ones listed befor
 
 - `model` – `Item` (`Story` and `Comment`), `Text` helpers
 - `db` – `Db` connection pool, `ItemRepo` and `resources/db/schema.sql`
-- `ingest` – `Algolia` client, `HtmlSanitizer`, `Ingester` jobs that copy items from Algolia into the database
+- `ingest` – `Algolia` and `HackerNews` clients, `HtmlSanitizer`, `Ingester` jobs that copy items from Algolia into the database
 - `search` – `Query` syntax parser, `SqlBuilder` that translates it into SQL, `Search` with its `MemoryCache`
 - `web` – `Server` routes on top of Jetty (its core API, no servlets), `Views` HTML pages, RSS (Atom) and JSON `Feeds`
 - `hnapp` itself – `Main`, `Config`, `Resources`

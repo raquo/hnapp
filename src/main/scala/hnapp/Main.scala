@@ -3,6 +3,7 @@ package hnapp
 import hnapp.db.Db
 import hnapp.db.ItemRepo
 import hnapp.ingest.Algolia
+import hnapp.ingest.HackerNews
 import hnapp.ingest.Ingester
 import hnapp.search.Search
 import hnapp.web.Server
@@ -17,7 +18,7 @@ object Main {
     val db = new Db(config.dbPath, poolSize = 4)
     db.migrate()
     val repo = new ItemRepo(db)
-    val ingester = new Ingester(new Algolia, repo, config.retentionDays)
+    val ingester = new Ingester(new Algolia, new HackerNews, repo, config.retentionDays)
     if (config.ingestEnabled) {
       ingester.start()
     }
@@ -43,6 +44,6 @@ object Main {
     }
   }
 
-  /** The new items job runs every minute; the initial backfill takes a few minutes */
+  /** The new items job runs every 90 seconds; the initial backfill takes a few minutes */
   private val maxIngestLag = Duration.ofMinutes(15)
 }

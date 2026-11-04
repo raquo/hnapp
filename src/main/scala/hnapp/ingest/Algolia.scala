@@ -38,6 +38,28 @@ class Algolia {
   def scoresCreatedBetween(from: Long, to: Option[Long])(onBatch: List[ScoreHit] => Unit): Unit =
     window[ScoreResponse, ScoreHit](from, to, "story", scoreAttributes)(onBatch)
 
+  /** Current score, comment count and title of these stories, in requests of up to `maxIdsPerRequest` ids.
+    * Ids that Algolia doesn't have as a story are left out: dead and deleted stories, and jobs and polls,
+    * which have no `story_<id>` tag.
+    */
+  def scoresOf(ids: Seq[Long]): List[ScoreHit] =
+    byIds[ScoreResponse, ScoreHit](ids, "story", scoreAttributes)
+
+  /** Like `scoresOf`, but whole stories */
+  def storiesOf(ids: Seq[Long]): List[Hit] =
+    byIds[Response, Hit](ids, "story", itemAttributes)
+
+  private def byIds[R <: HitsPage[H]: Decoder, H <: BaseHit](ids: Seq[Long], kindTags: String, attributes: String): List[H] =
+    ids.distinct.grouped(maxIdsPerRequest).toList.flatMap { group =>
+      val hits = fetch[R](List(
+        "tags" -> idTags(kindTags, group),
+        "attributesToRetrieve" -> attributes,
+        "hitsPerPage" -> group.size.toString
+      )).hits
+      Thread.sleep(pageDelayMillis)
+      hits.filter(_.objectID.toLongOption.isDefined)
+    }
+
   /** Algolia returns at most 1000 hits per query, so we page backwards in time by `created_at_i`
     * instead of using Algolia's `page` param. Batches may overlap by a few items.
     *
@@ -111,6 +133,15 @@ object Algolia {
 
   /** Everything except poll options */
   val allTags = "(story,comment,poll,job)"
+
+  /** Algolia rejects request lines over 4094 bytes, and 200 ids take ~3.6 KB */
+  val maxIdsPerRequest = 200
+
+  /** E.g. `story,(story_1,story_2)`: comma is AND, parentheses are OR.
+    * Comments also have their story's `story_<id>` tag, hence the kind tags.
+    */
+  def idTags(kindTags: String, ids: Seq[Long]): String =
+    ids.map(id => s"story_$id").mkString(s"$kindTags,(", ",", ")")
 
   /** Fields that all hits have */
   sealed trait BaseHit {

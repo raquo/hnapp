@@ -91,6 +91,17 @@ class ItemRepo(db: Db) {
     changed.size
   }
 
+  /** Creation times (epoch seconds) of the stories we have with these ids */
+  def storyCreatedAt(ids: Seq[Long]): Map[Long, Long] =
+    if (ids.isEmpty)
+      Map.empty
+    else
+      db.withConnection { conn =>
+        select(conn, s"SELECT id, created_at FROM story WHERE id IN (${placeholders(ids.size)})", ids) { rs =>
+          rs.getLong(1) -> rs.getLong(2)
+        }.toMap
+      }
+
   /** Item ids grow over time, so this deletes a range of the oldest ids */
   def deleteCreatedBefore(time: Instant): Int = db.transaction { conn =>
     List(Stories, Comments).map { table =>

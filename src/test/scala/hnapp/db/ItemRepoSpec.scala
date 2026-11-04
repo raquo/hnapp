@@ -79,4 +79,10 @@ class ItemRepoSpec extends munit.FunSuite {
     assertEquals(repo.deleteCreatedBefore(Instant.ofEpochSecond(5000)), 2)
     assertEquals(search(s, ""), (Nil, false))
   }
+
+  tmp.test("story creation times, for stories only") { (repo, _) =>
+    repo.upsert(List(story(1, "a"), comment(2, "b"), story(3, "c")))
+    assertEquals(repo.storyCreatedAt(List(1L, 2L, 3L, 5L)), Map(1L -> 1001L, 3L -> 1003L))
+    assertEquals(repo.storyCreatedAt(Nil), Map.empty[Long, Long])
+  }
 }

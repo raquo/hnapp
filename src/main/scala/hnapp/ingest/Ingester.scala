@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
   */
 class Ingester(
   algolia: Algolia,
+  hackerNews: HackerNews,
   repo: ItemRepo,
   retentionDays: Int
 ) {
@@ -33,8 +34,10 @@ class Ingester(
     val s = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("ingester").daemon(true).factory())
     def schedule(name: String, initialDelay: Duration, delay: Duration)(job: => String): Unit =
       s.scheduleWithFixedDelay(() => runJob(name)(job), initialDelay.toSeconds, delay.toSeconds, TimeUnit.SECONDS)
-    schedule(NewItems, Duration.ZERO, Duration.ofMinutes(1))(ingestNewItems())
-    schedule(Scores, Duration.ofSeconds(30), Duration.ofMinutes(5))(refreshScores())
+    schedule(NewItems, Duration.ZERO, Duration.ofSeconds(90))(ingestNewItems())
+    schedule(Scores, Duration.ofSeconds(30), Duration.ofMinutes(20))(refreshScores())
+    schedule(FrontPage, Duration.ofSeconds(45), Duration.ofMinutes(5))(refreshFrontPage())
+    schedule(Sweep, Duration.ofMinutes(10), Duration.ofDays(1))(sweep())
     schedule(Settle, Duration.ofMinutes(2), Duration.ofHours(1))(settle())
     schedule(Retention, Duration.ofMinutes(1), Duration.ofHours(1))(deleteOld())
     scheduler = Some(s)
@@ -46,7 +49,7 @@ class Ingester(
   def newItemsLag: Duration = Duration.between(Option(lastSuccess.get(NewItems)).getOrElse(startedAt), Instant.now())
 
   def status: List[(String, Option[Instant])] =
-    List(NewItems, Scores, Settle, Retention).map(name => name -> Option(lastSuccess.get(name)))
+    List(NewItems, Scores, FrontPage, Sweep, Settle, Retention).map(name => name -> Option(lastSuccess.get(name)))
 
   /** @param job returns a summary for the log */
   private def runJob(name: String)(job: => String): Unit = {
@@ -85,17 +88,51 @@ class Ingester(
 
   /** Scores of stories change a lot in their first two days, and barely afterwards */
   private def refreshScores(): String = {
-    val from = Instant.now().minus(Duration.ofHours(48)).getEpochSecond
-    var count = 0
-    var changed = 0
-    algolia.scoresCreatedBetween(from, to = None) { hits =>
-      changed += repo.updateScores(hits.map { h =>
-        ItemRepo.ScoreUpdate(h.id, h.points, h.num_comments, h.title.map(Text.removeInvalidChars))
-      })
-      count += hits.size
-    }
+    val (changed, count) = refreshScoresCreatedBetween(scoresStart, to = None)
     s"$changed of $count stories changed"
   }
+
+  /** Stories older than 48 h that are on the front page or the next pages: HN's second chance pool puts some
+    * stories there days later, where they get most of their points. Also adds the stories that we don't have,
+    * e.g. ones that were dead when the new items job read them, and were restored later.
+    */
+  private def refreshFrontPage(): String = {
+    val ids = hackerNews.frontPageIds()
+    val createdAt = repo.storyCreatedAt(ids)
+    // In rank order, so that one request covers the first pages; the last ~40 rarely get many points
+    val older = ids.filter(id => createdAt.get(id).exists(_ <= scoresStart)).take(Algolia.maxIdsPerRequest)
+    val changed = repo.updateScores(algolia.scoresOf(older).map(scoreUpdate))
+    val missing = ids.filterNot(createdAt.contains)
+    // Recent stories that the new items job hasn't read yet are added here too, which is harmless
+    val added = algolia.storiesOf(missing).filter(_.created_at_i >= retentionStart).map(_.toItem)
+    repo.upsert(added)
+    s"$changed of ${older.size} older stories changed, added ${added.size} of ${missing.size} missing"
+  }
+
+  /** Late votes and comments on stories that aren't on the front page any more. Older stories rarely change. */
+  private def sweep(): String = {
+    val to = scoresStart
+    val from = Instant.ofEpochSecond(to).minus(sweepAge).getEpochSecond
+    val (changed, count) = refreshScoresCreatedBetween(from, Some(to))
+    s"$changed of $count stories changed"
+  }
+
+  /** @return (changed, read) */
+  private def refreshScoresCreatedBetween(from: Long, to: Option[Long]): (Int, Int) = {
+    var count = 0
+    var changed = 0
+    algolia.scoresCreatedBetween(from, to) { hits =>
+      changed += repo.updateScores(hits.map(scoreUpdate))
+      count += hits.size
+    }
+    (changed, count)
+  }
+
+  private def scoreUpdate(hit: Algolia.ScoreHit): ItemRepo.ScoreUpdate =
+    ItemRepo.ScoreUpdate(hit.id, hit.points, hit.num_comments, hit.title.map(Text.removeInvalidChars))
+
+  /** Stories created after this get their scores refreshed by the scores job */
+  private def scoresStart: Long = Instant.now().minus(scoresAge).getEpochSecond
 
   /** Re-read every item once after HN's 2-hour edit window closes. Also picks up anything
     * that Algolia indexed later than the new items job's overlap.
@@ -123,10 +160,17 @@ object Ingester {
 
   private val NewItems = "new-items"
   private val Scores = "scores"
+  private val FrontPage = "front-page"
+  private val Sweep = "sweep"
   private val Settle = "settle"
   private val Retention = "retention"
 
   private val NewItemsCursor = "new_items_cursor"
 
   private val overlapSeconds = 5 * 60L
+
+  private val scoresAge = Duration.ofHours(48)
+
+  /** The sweep reads stories created this long before `scoresAge`, i.e. 2–10 days old */
+  private val sweepAge = Duration.ofDays(8)
 }
