@@ -204,6 +204,13 @@ class ServerSpec extends munit.FunSuite {
     assertEquals(header(head, "Content-Length"), Some(get("/?q=rust").body.getBytes(StandardCharsets.UTF_8).length.toString))
   }
 
+  test("health doesn't depend on ingestion") {
+    healthy = false
+    val response = get("/health")
+    healthy = true
+    assertEquals((response.statusCode, response.body), (200, "ok\n"))
+  }
+
   test("status") {
     healthy = true
     val ok = get("/status")

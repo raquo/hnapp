@@ -57,6 +57,10 @@ class Algolia {
     * instead of using Algolia's `page` param. Batches may overlap by a few items.
     *
     * Broken hits are skipped (see `validHits`), so that a single broken item can't stop ingestion.
+    * A page with only broken hits fails: Algolia's format may have changed, which must not look like a success.
+    * Without a valid hit, there's also no time to continue from.
+    *
+    * `nbHits` can be a rough estimate, so a full page always means that there may be more.
     */
   private def window[H <: BaseHit: Decoder](
     from: Long,
@@ -76,14 +80,13 @@ class Algolia {
         "hitsPerPage" -> maxHitsPerPage.toString
       ))
       val valid = validHits[H](page)
+      if (page.hits.nonEmpty && valid.isEmpty) {
+        throw new AlgoliaError(s"No valid hits in a page of ${page.hits.size} before ${before.getOrElse("now")}")
+      }
       if (valid.nonEmpty) {
         onBatch(valid)
       }
-      if (page.hits.nonEmpty && page.nbHits > page.hits.size) {
-        if (valid.isEmpty) {
-          // Without a valid hit, there's no time to continue from. Fail instead of skipping the rest of the window.
-          throw new AlgoliaError(s"No valid hits in a page of ${page.hits.size} before ${before.getOrElse("now")}")
-        }
+      if (page.hits.nonEmpty && (page.hits.size >= maxHitsPerPage || page.nbHits > page.hits.size)) {
         val oldest = valid.map(_.created_at_i).min
         // Avoid an endless loop if 1000+ items had the same timestamp (never happens in practice)
         val nextBefore =
@@ -98,7 +101,7 @@ class Algolia {
     loop(to)
   }
 
-  private def fetch(params: List[(String, String)]): Page = {
+  private[ingest] def fetch(params: List[(String, String)]): Page = {
     val url = (params ++ fixedParams)
       .map((k, v) => s"$k=${URLEncoder.encode(v, StandardCharsets.UTF_8)}")
       .mkString(baseUrl + "?", "&", "")
@@ -122,6 +125,9 @@ object Algolia {
   /** Everything except poll options */
   val allTags = "(story,comment,poll,job)"
 
+  /** Every item has one of these in `_tags` */
+  private val kindTags = Set("story", "comment", "poll", "job")
+
   /** Algolia rejects request lines over 4094 bytes, and 200 ids take ~3.6 KB */
   val maxIdsPerRequest = 200
 
@@ -138,8 +144,11 @@ object Algolia {
 
     def created_at_i: Long
 
-    /** Algolia only returns hits with a numeric objectID, see `validHits` */
+    /** Only for hits without a `problem`, see `validHits` */
     def id: Long = objectID.toLong
+
+    /** Why we can't use this hit */
+    def problem: Option[String] = Option.when(objectID.toLongOption.isEmpty)("no numeric id")
   }
 
   final case class Hit(
@@ -158,6 +167,10 @@ object Algolia {
     parent_id: Option[Long] = None,
     updated_at: Option[String] = None
   ) extends BaseHit {
+
+    /** Without a kind, we would guess which table the item goes to */
+    override def problem: Option[String] =
+      super.problem.orElse(Option.when(!_tags.exists(kindTags.contains))("no kind in _tags"))
 
     /** Text fields are cleaned with Text.removeInvalidChars, so they can go into any output format */
     def toItem: Item = {
@@ -218,21 +231,19 @@ object Algolia {
     num_comments: Option[Int] = None
   ) extends BaseHit
 
-  /** Hits of the page that decode as H, and have a numeric id. The others are skipped (and logged), e.g. a hit
+  /** Hits of the page that decode as H, and have no `problem`. The others are skipped (and logged), e.g. a hit
     * without `created_at_i`, or with a field of the wrong type, which would otherwise fail the whole page,
     * and with it the job, on every retry.
     */
   private[ingest] def validHits[H <: BaseHit: Decoder](page: Page): List[H] = {
     val decoded = page.hits.map(hit => hit -> Json.transEncode(hit).transDecode.to[H].valueEither)
-    val valid = decoded.collect { case (_, Right(h)) if h.objectID.toLongOption.isDefined => h }
-    if (valid.size < decoded.size) {
-      val examples = decoded.collect {
-        case (hit, Left(e)) => s"${e.getMessage} in ${hit.toString.take(300)}"
-        case (hit, Right(h)) if h.objectID.toLongOption.isEmpty => s"no numeric id in ${hit.toString.take(300)}"
-      }.take(3)
-      System.err.println(s"${Instant.now()} skipped ${decoded.size - valid.size} broken Algolia hits, e.g. ${examples.mkString("; ")}")
+    val problems = decoded.flatMap { (hit, result) =>
+      result.fold(e => Some(e.getMessage), _.problem).map(problem => s"$problem in ${hit.toString.take(300)}")
     }
-    valid
+    if (problems.nonEmpty) {
+      System.err.println(s"${Instant.now()} skipped ${problems.size} broken Algolia hits, e.g. ${problems.take(3).mkString("; ")}")
+    }
+    decoded.collect { case (_, Right(h)) if h.problem.isEmpty => h }
   }
 
   /** A page of search results. Hits are decoded one by one, see `validHits`. */

@@ -44,6 +44,6 @@ object Main {
     }
   }
 
-  /** The new items job runs every 90 seconds; the initial backfill takes a few minutes */
+  /** HN gets ~40 items a minute, and the new items job runs every 90 seconds. The initial backfill takes a few minutes. */
   private val maxIngestLag = Duration.ofMinutes(15)
 }

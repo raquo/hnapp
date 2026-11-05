@@ -32,4 +32,4 @@ ENV HNAPP_DB_PATH=/data/hnapp.db
 RUN mkdir /data && chown nobody /data
 EXPOSE 8080
 USER nobody
-ENTRYPOINT ["/app/hnapp", "-Xmx128m"]
+ENTRYPOINT ["/app/hnapp", "-Xmx128m", "-XX:+ExitOnOutOfMemoryError"]

@@ -58,7 +58,15 @@ All jobs run on one thread and only upsert, so two instances running at once (e.
 | settle | 1 h | Re-reads items once they are 2 h old and HN's edit window has closed, from where the last run ended. |
 | retention | 1 h | Deletes items older than `HNAPP_RETENTION_DAYS`. |
 
-`/status` returns 503 if the new items job hasn't succeeded for 15 minutes, so that Fly's health check notices.
+`/status` is for people: it returns 503 if the newest item that the new items job has read is over 15 minutes old. Fly's health check uses
+`/health`, which only tells if the server responds: a failing check takes the machine out of routing, and an Algolia
+outage shouldn't take down search. Neither makes Fly restart the machine, health checks don't do that.
+
+A job that fails logs to stderr, and runs again at its next scheduled time. Getting no data fails the scores, sweep and
+front page jobs, since that can't be right, and so does a page with only broken hits. It doesn't fail the new items and settle jobs,
+since HN may be down: they read the same items again next time. Running out of memory on any thread ends the
+process (`-XX:+ExitOnOutOfMemoryError` in the `Dockerfile`), and Fly restarts it (`on-failure`, up to 10 times within 5 minutes).
+Other fatal errors don't end it: Jetty logs them and responds with a 500, and a job logs them and runs again next time.
 
 Algolia was chosen over the official HN API, which the old version scraped item by item: one Algolia request
 returns up to 1000 items with current points, comment counts and story titles. The HN API is only used for the

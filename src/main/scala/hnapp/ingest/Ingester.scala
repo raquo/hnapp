@@ -45,8 +45,13 @@ class Ingester(
 
   def stop(): Unit = scheduler.foreach(_.shutdownNow())
 
-  /** How long ago the new items job last succeeded (or since the app started, if never) */
-  def newItemsLag: Duration = Duration.between(Option(lastSuccess.get(NewItems)).getOrElse(startedAt), Instant.now())
+  /** Age of the newest item that the new items job has read (or time since the app started, if it hasn't finished yet).
+    * Not the time of its last success: it also succeeds if Algolia stops getting new items.
+    */
+  def newItemsLag: Duration = {
+    val newest = repo.getState(NewItemsCursor).map(Instant.ofEpochSecond).getOrElse(startedAt)
+    Duration.between(newest, Instant.now())
+  }
 
   def status: List[(String, Option[Instant])] =
     List(NewItems, Scores, FrontPage, Sweep, Settle, Retention).map(name => name -> Option(lastSuccess.get(name)))
@@ -59,6 +64,8 @@ class Ingester(
       lastSuccess.put(name, Instant.now())
       println(s"${Instant.now()} ingest $name: $summary in ${System.currentTimeMillis() - startTime}ms")
     } catch {
+      case _: InterruptedException =>
+        println(s"${Instant.now()} ingest $name: interrupted, shutting down")
       // Catch everything: an exception would cancel all future runs of the job
       case e: Throwable =>
         System.err.println(s"${Instant.now()} ingest job $name failed:")
@@ -88,7 +95,7 @@ class Ingester(
   }
 
   /** Scores of stories change a lot in their first two days, and barely afterwards */
-  private def refreshScores(): String = {
+  private[ingest] def refreshScores(): String = {
     val (changed, count) = refreshScoresCreatedBetween(scoresStart, to = None)
     s"$changed of $count stories changed"
   }
@@ -111,20 +118,25 @@ class Ingester(
   }
 
   /** Late votes and comments on stories that aren't on the front page any more. Older stories rarely change. */
-  private def sweep(): String = {
+  private[ingest] def sweep(): String = {
     val to = scoresStart
     val from = Instant.ofEpochSecond(to).minus(sweepAge).getEpochSecond
     val (changed, count) = refreshScoresCreatedBetween(from, Some(to))
     s"$changed of $count stories changed"
   }
 
-  /** @return (changed, read) */
+  /** @return (changed, read)
+    * @throws Algolia.AlgoliaError if there are no stories. These windows are days long, so something must be wrong.
+    */
   private def refreshScoresCreatedBetween(from: Long, to: Option[Long]): (Int, Int) = {
     var count = 0
     var changed = 0
     algolia.scoresCreatedBetween(from, to) { hits =>
       changed += repo.updateScores(hits.map(scoreUpdate))
       count += hits.size
+    }
+    if (count == 0) {
+      throw new Algolia.AlgoliaError(s"No stories created after ${Instant.ofEpochSecond(from)}, before ${to.fold("now")(Instant.ofEpochSecond(_).toString)}")
     }
     (changed, count)
   }
@@ -138,7 +150,7 @@ class Ingester(
   /** Re-read every item once after HN's 2-hour edit window closes. Also picks up anything
     * that Algolia indexed later than the new items job's overlap.
     */
-  private def settle(): String = {
+  private[ingest] def settle(): String = {
     val to = Instant.now().minus(Duration.ofHours(2)).getEpochSecond
     // Continues where the last run ended: runs are more than an hour apart (fixed delay, and other jobs on the
     // same thread), and a failed run is retried. After a long downtime, the new items job reads the rest.
@@ -148,7 +160,11 @@ class Ingester(
       repo.upsert(hits.map(_.toItem))
       count += hits.size
     }
-    repo.setState(SettleCursor, to)
+    // No items can mean an HN outage, so it's not a failure. It can also be a problem at Algolia, so read this window
+    // again next time. That can't pile up: the window is limited by maxSettleSeconds.
+    if (count > 0) {
+      repo.setState(SettleCursor, to)
+    }
     s"$count items since ${Instant.ofEpochSecond(from)}"
   }
 
@@ -168,8 +184,8 @@ object Ingester {
   private val Settle = "settle"
   private val Retention = "retention"
 
-  private val NewItemsCursor = "new_items_cursor"
-  private val SettleCursor = "settle_cursor"
+  private[ingest] val NewItemsCursor = "new_items_cursor"
+  private[ingest] val SettleCursor = "settle_cursor"
 
   /** The settle job reads at most this much at once */
   private val maxSettleSeconds = 24 * 3600L

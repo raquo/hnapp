@@ -15,7 +15,7 @@ class HackerNews {
     if (response.statusCode() != 200) {
       throw new HackerNewsError(s"HN API responded with HTTP ${response.statusCode()} to $topStoriesUrl")
     }
-    Json.decode(response.body()).to[List[Long]].value
+    decodeIds(response.body())
   }
 }
 
@@ -24,4 +24,13 @@ object HackerNews {
   val topStoriesUrl = "https://hacker-news.firebaseio.com/v0/topstories.json"
 
   class HackerNewsError(message: String) extends Exception(message)
+
+  /** @throws HackerNewsError if there are no ids: HN always has a front page */
+  private[ingest] def decodeIds(json: Array[Byte]): List[Long] = {
+    val ids = Json.decode(json).to[List[Long]].value
+    if (ids.isEmpty) {
+      throw new HackerNewsError(s"No ids from $topStoriesUrl")
+    }
+    ids
+  }
 }

@@ -153,7 +153,7 @@ adding roughly the size of the comments table again. The comment index gets the 
 make it bigger (or match searches). `ItemRepo` updates the index only when a title or comment text changes.
 
 ### The status page avoids full scans
-Fly's health check requests `/status` every 30 seconds. `count(*)` on comments, or `min(created_at)` without an
+Anyone can request `/status`, and monitoring may poll it. `count(*)` on comments, or `min(created_at)` without an
 index, would read the whole comments table (or its author index) every time, pushing useful pages out of the cache.
 So `/status` counts only stories, and takes the oldest and newest times from the first and last rows.
 

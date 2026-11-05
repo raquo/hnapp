@@ -99,8 +99,25 @@ Verified:
   Algolia hits are decoded one by one (via borer's Dom), and broken ones are skipped and logged: a hit without
   `created_at_i`, or with a field of the wrong type, used to fail the whole page, and the job on every retry.
   A page with no valid hits at all fails the job, rather than skipping the rest of the window.
+  Fly's health check is now on `/health` (always 200, no database or ingestion, not in the access log), not `/status`,
+  which stays for people. A failing check takes the machine out of routing without restarting it, so an Algolia
+  outage of 15+ minutes would have taken down search too.
+  Running out of memory now ends the process (`-XX:+ExitOnOutOfMemoryError`), so that Fly restarts it. Without that, the
+  executor and Jetty both keep going, and it would hit threads we don't control, like `HttpClient`'s selector. Paging continues after a full page, since `nbHits` can be a rough estimate (36.8M for
+  60 days of comments, `exhaustiveNbHits: false`); a low one would have lost the rest of the window. Empty scores,
+  sweep and `topstories` results, and a last page with only broken hits, now fail the job. Settle keeps its cursor when it
+  reads nothing, without failing (HN may be down). `/status` goes by the age of the newest item read, not the last job success.
+  Hits without a kind in `_tags` are skipped and logged, instead of being stored as stories (none in a sample of 1000
+  of each kind). Null `points` and `num_comments` are only normal on comments and jobs, which the score jobs don't read.
 
 Open:
+- [ ] Confirm that `-XX:+ExitOnOutOfMemoryError` works in the native image: tested on HotSpot only (exit code 3), GraalVM
+  documents it since 22.2. Check the logs for a rejected flag on the next deploy; the exit code needs to be non-zero for
+  Fly to restart the app. To test it for real, run the image with a low `-Xmx`.
+- [ ] Confirm that a request auto-starts the machine after it crash-loops: `max_retries` (10 within 5 minutes) leaves
+      it stopped, and Fly's docs don't say if `auto_start_machines` covers a machine stopped this way.
+- [ ] Health monitoring in general: nothing tells us when something breaks. Possibly from the home server, e.g.
+      polling `/status`, and looking for errors in the logs (`fly logs` only keeps the last ~100 lines, Log Search 7 days).
 - [ ] Measure on a real Fly volume (16 MiB/s): cold start working set, worst queries. The worst known now:
       `score>2000` and `ai score>500`, ~17–23 MB (see CONSTRAINTS.md).
 - [ ] Run a 60-day backfill with the Scala app (expect ~450–550 MB and ~1000 Algolia requests, ~10 min).
@@ -128,7 +145,7 @@ Open:
   RAM and is slow under emulation on the arm Mac, so build on an amd64 GitHub runner: a workflow like the one in
   `~/code/scala/demo` (on push to `publish`: `sbt test`, then `flyctl deploy --local-only`). The fat jar on a
   JRE is the fallback if the native image ever breaks.
-- `fly.toml` (draft): `[mounts]` for the `/data` volume (1–2 GB), health check on `/status`, 256 MB VM,
+- `fly.toml` (draft): `[mounts]` for the `/data` volume (1–2 GB), health check on `/health`, 256 MB VM,
   `min_machines_running = 1`. Maybe `swap_size_mb = 512` as insurance.
 - Backups: Fly keeps 5 daily volume snapshots, and the DB can be rebuilt from Algolia in ~10 minutes.
 - First deploy: the backfill runs automatically. Watch `/status`.

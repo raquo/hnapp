@@ -24,6 +24,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import scala.util.Try
+import scala.util.control.NonFatal
 
 /** Routes, ported from the old Flask app (hnapp.py), on Jetty.
   *
@@ -115,14 +116,17 @@ class Server(config: Config, search: Search, views: Views, healthCheck: () => (B
           errorResponse(503, "503 – The server is busy. Please try again in a minute.", searchQuery(rawQuery))
         case _: Search.TooSlow =>
           errorResponse(503, "503 – This search timed out (probably due to query complexity). This is not expected in normal use. Please email me the query.", searchQuery(rawQuery))
-        case e: Throwable =>
+        case NonFatal(e) =>
           System.err.println(s"Error handling $path ${rawQuery.getOrElse("")}:")
           e.printStackTrace()
           errorResponse(500, "500 – Internal Server Error", searchQuery(rawQuery))
       }
     send(method, response, jettyResponse, callback)
     val millis = (System.nanoTime() - startedAt) / 1000000
-    println(s"${Instant.now()} ${response.status} $method $path${rawQuery.fold("")("?" + _)} ${millis}ms")
+    // Fly requests /health every 30 seconds, which would push everything else out of `fly logs`
+    if (path != "/health") {
+      println(s"${Instant.now()} ${response.status} $method $path${rawQuery.fold("")("?" + _)} ${millis}ms")
+    }
   }
 
   private def send(method: String, response: Response, jettyResponse: JettyResponse, callback: Callback): Unit = {
@@ -145,7 +149,11 @@ class Server(config: Config, search: Search, views: Views, healthCheck: () => (B
   private def route(path: String, params: Map[String, String], ifNoneMatch: Option[String]): Response = path match {
     case "/" | "/rss" | "/json" =>
       searchRoute(path, params, ifNoneMatch)
-    // Health check for Fly, fails if ingestion is stuck
+    // Health check for Fly: a failing one takes the machine out of routing, so it only tells if the server responds.
+    // Must not depend on the database or on ingestion: search works without Algolia, from what we already have.
+    case "/health" =>
+      Response.text(200, "ok\n")
+    // For people, fails if ingestion is stuck
     case "/status" =>
       val (healthy, details) = healthCheck()
       if (healthy)

@@ -1,6 +1,7 @@
 User-agent: *
 Disallow: /?q=
 Disallow: /status
+Disallow: /health
 Disallow: /api/items/
 Disallow: /filter/
 Disallow: /filters
