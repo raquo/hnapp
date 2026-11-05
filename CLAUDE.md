@@ -5,8 +5,8 @@ Start with TODO.md (status and open tasks), then README.md and CONSTRAINTS.md.
 
 ## Fly.io
 
-App `hnapp`, region `yyz`, one 256 MB machine with the `hnapp_data` volume (2 GB) at `/data`. Testing on
-hnapp.fly.dev and new.hnapp.com; hnapp.com still points at the old server.
+App `hnapp`, region `yyz`, one 256 MB machine with the `hnapp_data` volume (2 GB) at `/data`. Live on
+hnapp.com since Nov 5 (DNS at DigitalOcean); new.hnapp.com and hnapp.fly.dev reach the same machine.
 
 - Deploy: `fly deploy --remote-only --ha=false`. Always `--ha=false`: the SQLite DB is on the machine's volume, so
   there must be exactly one machine. `--remote-only` builds the native image on Fly's amd64 builder (a few minutes).

@@ -65,7 +65,7 @@ outage shouldn't take down search. Neither makes Fly restart the machine, health
 A job that fails logs to stderr, and runs again at its next scheduled time. Getting no data fails the scores, sweep and
 front page jobs, since that can't be right, and so does a page with only broken hits. It doesn't fail the new items and settle jobs,
 since HN may be down: they read the same items again next time. Running out of memory on any thread ends the
-process (`-XX:+ExitOnOutOfMemoryError` in the `Dockerfile`), and Fly restarts it (`on-failure`, up to 10 times within 5 minutes).
+process (`-XX:+ExitOnOutOfMemoryError` in the `Dockerfile`), and Fly restarts it (`on-failure`). After 10 restarts in a short time, Fly stops the machine, and the next request starts it again.
 Other fatal errors don't end it: Jetty logs them and responds with a 500, and a job logs them and runs again next time.
 
 Log lines have markers to search for: `ERROR` on the app's failures, `INGEST` on the ingestion jobs' messages, both on a

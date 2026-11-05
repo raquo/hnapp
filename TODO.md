@@ -17,7 +17,9 @@ Same UI, query syntax, URLs and feed formats.
 - Result cache in RAM, so bots and RSS readers don't re-run the same query every few seconds.
 - `page > 10` → 400 (not 404, which would look like a bug).
 - Fly auto-stop is a non-issue (constant traffic).
-- Deployment details: to be discussed, not settled.
+
+- Deploys run from the user's computer, no GitHub Actions (Nov 5).
+- No volume snapshots: all the data can be regenerated from Algolia. Scheduled snapshots are off for `hnapp_data` (Nov 5).
 
 
 ## Status
@@ -114,20 +116,22 @@ Verified:
   pages, static assets, Atom and JSON feeds, ETag / 304, filters, paging, page cap, error pages, raw `|{}^`, http → https, www redirect, 22 query
   shapes, 8 parallel searches. Top 30 on HN: scores within 2 points. RSS 93 MB (peak so far), swap barely used. Warm cache only:
   not a cold query or memory-pressure test.
-- Nov 5: `ERROR` and `INGEST` log markers, see README.md (not deployed yet).
+- Nov 5: `ERROR` and `INGEST` log markers, see README.md. `Disallow: /rss` is back in `robots.txt` (the old site has it, and feed readers fetch
+  it anyway). Deployed as release v6 with temporary `/crash/*` routes, which only work on new.hnapp.com.
+- Nov 5: crash recovery tested on Fly (native image). Out of memory (`/crash/oom`): logs `Terminating due to java.lang.OutOfMemoryError`, exit code 3,
+  restarted, serving again within about 6 s. `kill -9`: exit code 137, restarted, about 3 s. `/crash/exit` (exit code 1): the same, about 6 s.
+  Stack overflow: a 500, the app keeps running, but it fills `fly logs` with the stack trace and has no `ERROR` marker, nor does the out of memory line.
+  Crash loop: after 10 restarts Fly stops the machine (`machine has reached its max restart count of 10`) and it stays stopped with no
+  requests (checked for 90 s), so ingestion stops too. The next request starts it (auto start, 2.1 s). In that state one more crash stops it again,
+  but after 7 minutes of running, a crash got a normal restart. Not tested: a real kernel OOM kill (`kill -9` stands in for it), `PRAGMA quick_check` after the crashes.
+- Nov 5: the advanced search panel slides out again, like the old site (CSS only, `::details-content`). Instant in browsers without it. It ignores `prefers-reduced-motion` on purpose: same animation for everyone.
 
 Open:
-- [ ] Confirm that `-XX:+ExitOnOutOfMemoryError` works in the native image: tested on HotSpot only (exit code 3), GraalVM
-  documents it since 22.2. The deployed native image starts with the flag and logs no rejection (Nov 5), but the exit
-  code needs to be non-zero for Fly to restart the app. To test it for real, run the image with a low `-Xmx`.
-- [ ] Confirm that a request auto-starts the machine after it crash-loops: `max_retries` (10 within 5 minutes) leaves
-      it stopped, and Fly's docs don't say if `auto_start_machines` covers a machine stopped this way.
 - [ ] Health monitoring in general: nothing tells us when something breaks. Possibly from the home server, e.g.
       polling `/status`, and looking for errors in the logs (`fly logs` only keeps the last ~100 lines, Log Search 7 days).
 - [ ] Measure on a real Fly volume (16 MiB/s): cold start working set, worst queries. The worst known now:
       `score>2000` and `ai score>500`, ~17–23 MB (see CONSTRAINTS.md).
-- [ ] Run a 60-day backfill with the Scala app (expect ~450–550 MB and ~1000 Algolia requests, ~10 min).
-      So far 60+ days was only measured with the prototype (at 90 days).
+- [ ] Later: keep 90 days instead of 60 (`HNAPP_RETENTION_DAYS`). Needs the backfill fix in the next item, or a rebuilt DB.
 - [ ] Raising `HNAPP_RETENTION_DAYS` on an existing DB doesn't backfill the older days (the new items cursor is
       already at "now"). Fix if needed: also backfill when the oldest item is much newer than the retention start.
 - [ ] Stories that were dead when ingested and restored later, and never make the front page, are never fetched
@@ -140,34 +144,22 @@ Open:
       refresh, delete our stories missing from a fully read window (fewer than 1000 hits per request).
 - [ ] Stop words: the old version's stop-word list is still applied to whole query words, but FTS5 has none,
       so e.g. `the-end` is the phrase "the end" (old: just `end`). Probably fine.
-- [ ] Stale-while-revalidate for hot cache keys.
-- [ ] Deployment (below).
 - [ ] Analytics (old GA is dead), `favicon.ico`.
-
-
-## Deployment – to be discussed, not settled
-
-- `Dockerfile`: multi-stage, sbt assembly → GraalVM native image → debian-slim. A native build needs 2 GB+ of
-  RAM and is slow under emulation on the arm Mac, so build on an amd64 GitHub runner: a workflow like the one in
-  `~/code/scala/demo` (on push to `publish`: `sbt test`, then `flyctl deploy --local-only`). The fat jar on a
-  JRE is the fallback if the native image ever breaks.
-- `fly.toml` (draft): `[mounts]` for the `/data` volume (1–2 GB), health check on `/health`, 256 MB VM,
-  `min_machines_running = 1`. Maybe `swap_size_mb = 512` as insurance.
-- Backups: Fly keeps 5 daily volume snapshots, and the DB can be rebuilt from Algolia in ~10 minutes.
-- First deploy: the backfill runs automatically. Watch `/status`.
 
 
 ## Going live on hnapp.com (prepared Nov 2)
 
 DNS is at DigitalOcean, TTL already 60 s.
-No CAA records yet.
 
 Already works: http → https is a 301 from Fly's proxy (`force_https`), with the path and query kept, so old
 bookmarks and feed URLs keep working. `www.` + the host of `HNAPP_HOST_NAME` is a 301 to `HNAPP_HOST_NAME`
 (in the app: Fly's proxy can't redirect by host), so `http://www.hnapp.com/rss?q=x` → `https://www.hnapp.com/…`
 → `https://hnapp.com/rss?q=x`.
 
-**Blocker: raw `>`, `<`, `"` in old feed URLs.** The old nginx logs have 118,411 requests with a raw `>` in `q`
+**Accepted (Nov 5): these raw URLs will break on Fly. No dedicated IPv4.** The old 301 only moved Inoreader, so the old site now has a fake item
+in the 6 affected feeds, telling their users about the migration.
+
+**Raw `>`, `<`, `"` in old feed URLs.** The old nginx logs have 118,411 requests with a raw `>` in `q`
 (e.g. `/rss?q=score>100`; browsers encode it, so these are feed readers and scripts). Fly's HTTP proxy rejects
 a raw `>`, `<` or `"` before the request reaches the app: plain http → `>`/`<` connection closed with no
 response, `"` an empty 400; https → an empty 400 from Fly. Other raw characters (`|{}^\` and backtick) are fine.
@@ -194,12 +186,15 @@ so it most likely moved to the encoded URL (`score>40` hadn't been fetched since
 to route, so the fix needs a dedicated IPv4 (~$2/month): port 80 as raw TCP to a second port in the app that
 answers everything with a 301 to `HNAPP_HOST_NAME` + the path, percent-encoded. Not done yet.
 
-Readiness check, Nov 5: **the old server's 301 for raw URLs is no longer active**: raw `>`, `<` and `"` all get a 200 there, and
-`hnapp.py` in `~/code/misc/hnapp` has no such code. To decide: raw `>` (dedicated IPv4 and a port 80 handler, or accept losing those feeds).
-`robots.txt` here no longer has the old `Disallow: /rss`. `/bare` is a 200 on the old server, its use is not checked (needs the raw nginx logs).
-Checked OK: feed entry ids match the old app's (rust 30 of 30, `score>300` 28 of 30), same JSON keys, 400 sampled log queries replayed at 5 per
-second (14x the logged rate), warm: p99 0.31 s, 102 MB peak RSS, no new swap, 9 400s, all sampled `host:` or empty queries at page > 10, as designed.
+Readiness check, Nov 5: feed entry ids match the old app's (rust 30 of 30, `score>300` 28 of 30), same JSON keys, 400 sampled log queries replayed at
+5 per second (14x the logged rate), warm: p99 0.31 s, 102 MB peak RSS, no new swap, 9 400s, all sampled `host:` or empty queries at page > 10, as designed.
+The old server's raw URL 301 is no longer active (raw `<`, `>`, `"` get a 200 there).
 After the cutover, rolling back has a catch: clients that saved the http → https 301 would hit the old server, which has no https.
+
+Nov 5: crash routes commented out (not deployed yet, so still live on new.hnapp.com). `fly certs add` done for hnapp.com and www.hnapp.com:
+both Issued, TLS checked directly against Fly's IP. Also needed the `_fly-ownership` TXT records (`app-z35o8rx`, for both names). Keep these and the CNAMEs below.
+Challenge CNAMEs: `_acme-challenge.hnapp.com` → `hnapp.com.z35o8rx.flydns.net.`, `_acme-challenge.www.hnapp.com` → `www.hnapp.com.z35o8rx.flydns.net.`
+Nov 5: cutover step 3 done (release v7: `HNAPP_HOST_NAME` is hnapp.com, crash routes gone). Step 4 done the same day: the DNS change.
 
 Before (nothing changes for users):
 1. CAA on hnapp.com: `0 issue "letsencrypt.org"`. It also covers all subdomains (new., www.), so first check
@@ -208,15 +203,15 @@ Before (nothing changes for users):
    `_acme-challenge` CNAMEs that `fly certs setup <host>` shows (DNS-01), and wait for `fly certs show` → Ready.
 
 Cutover:
-3. fly.toml: `HNAPP_HOST_NAME = "https://hnapp.com"` (feed links, page URLs, the www redirect), then deploy.
+3. Comment out the `/crash/*` routes in `Server.scala` (marked TEMPORARY). fly.toml: `HNAPP_HOST_NAME = "https://hnapp.com"` (feed links, page URLs, the www redirect), then deploy.
 5. Check: `curl -sI http://hnapp.com/rss?q=rust`, `http://www.hnapp.com/?q=rust`, `https://hnapp.com/status`,
    and `fly logs` for traffic.
 
 After:
+- [ ] Once the new setup has proven stable, raise the TTL of the hnapp.com and www.hnapp.com `A` and `AAAA` records, and the hnapp.com `CAA` record, from 60 to 3600 s (at DigitalOcean).
 - Keep the old server up for a day or so (clients with stale DNS), then stop it.
 - Remove new.hnapp.com (only used for testing). No HSTS (not worth it for a free service without personal data).
-- CAA can be added any time: it only limits issuing new certs, and Fly's renewals are Let's Encrypt too.
-- `/bare` (the old SPA's HTML fragment) is a 404 now. Check the old nginx logs for it before stopping the server.
+- Done Nov 5: CAA on hnapp.com, `0 issue "letsencrypt.org"`, also covers subdomains. Using another CA needs a record for it first.
 
 
 ## Running

@@ -184,12 +184,30 @@ header {
 			display: none;
 		}
 
+	/* Slides out from under the header. Browsers without ::details-content open the panel instantly. */
+	#syntax::details-content {
+		overflow: hidden; /* also keeps the negative margin below inside this box */
+		opacity: 0;
+		transition: opacity 0.2s, content-visibility 0.2s allow-discrete;
+	}
+
+	#syntax[open]::details-content {
+		opacity: 1;
+		transition-duration: 0.15s;
+	}
+
 	#syntax__content {
 		display: table;
 		position: relative;
 		overflow: hidden;
-		margin: 0 auto;
+		margin: -200px auto 0 auto;
 		text-align: left;
+		transition: margin-top 0.2s;
+	}
+
+	#syntax[open] #syntax__content {
+		margin-top: 0;
+		transition-duration: 0.15s;
 	}
 
 	.syntax__list {
@@ -580,6 +598,7 @@ footer {
 		}
 
 		#syntax__content {
+			margin-top: -300px;
 			padding: 0px 10px;
 		}
 			@media (max-width: 500px) {
@@ -729,4 +748,3 @@ footer {
 		margin: 0px;
 	}
 }
-

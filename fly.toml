@@ -10,8 +10,7 @@ swap_size_mb = 128
   dockerfile = "Dockerfile"
 
 [env]
-  # Testing on new.hnapp.com before switching hnapp.com over
-  HNAPP_HOST_NAME = "https://new.hnapp.com"
+  HNAPP_HOST_NAME = "https://hnapp.com"
 
 # The SQLite database (HNAPP_DB_PATH=/data/hnapp.db, set in the Dockerfile)
 [mounts]
