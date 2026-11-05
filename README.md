@@ -55,7 +55,7 @@ All jobs run on one thread and only upsert, so two instances running at once (e.
 | scores | 20 min | Points, comment counts and titles of stories from the last 48 h, which is when they change most. |
 | front page | 5 min | The same for older stories that are on HN's front page or the next pages (`topstories` from the official HN API, up to 500 ids, of which the first 200 older than 48 h): HN's second chance pool puts some stories there days later, where they get most of their points. Also adds the stories on it that we don't have, e.g. ones that were dead when the new items job read them and were restored later. |
 | sweep | 1 day | The same for stories 2–10 days old, for late votes and comments. Older stories keep their last values, unless they make the front page. |
-| settle | 1 h | Re-reads items created 2–3 h ago, once HN's 2-hour edit window has closed. |
+| settle | 1 h | Re-reads items once they are 2 h old and HN's edit window has closed, from where the last run ended. |
 | retention | 1 h | Deletes items older than `HNAPP_RETENTION_DAYS`. |
 
 `/status` returns 503 if the new items job hasn't succeeded for 15 minutes, so that Fly's health check notices.

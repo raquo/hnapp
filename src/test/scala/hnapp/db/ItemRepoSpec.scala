@@ -104,6 +104,10 @@ class ItemRepoSpec extends munit.FunSuite {
     assertEquals(repo.updateScores(List(ItemRepo.ScoreUpdate(1, Some(50), Some(3), None))), 0)
     assertEquals(search(s, "new"), (List(2L), false))
     assertEquals(search(s, "newer score>49 comments>2"), (List(1L), false))
+    // The same story twice in one call
+    val twice = List(ItemRepo.ScoreUpdate(1, Some(51), Some(3), Some("Twice")), ItemRepo.ScoreUpdate(1, Some(52), Some(3), Some("Twice again")))
+    assertEquals(repo.updateScores(twice), 1)
+    assertEquals(search(s, "twice"), (List(1L), false))
   }
 
   tmp.test("retention deletes old items and their index entries") { (repo, s) =>

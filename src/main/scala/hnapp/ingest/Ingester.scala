@@ -81,8 +81,9 @@ class Ingester(
       maxSeen = maxSeen.max(hits.map(_.created_at_i).max)
       count += hits.size
     }
-    // Only move the cursor once the whole window is saved, so an interrupted backfill is resumed
-    repo.setState(NewItemsCursor, maxSeen)
+    // Only move the cursor once the whole window is saved, so an interrupted backfill is resumed.
+    // Not past now: a single item with a bad timestamp in the future would stop this job until then.
+    repo.setState(NewItemsCursor, maxSeen.min(Instant.now().getEpochSecond))
     s"$count items since ${Instant.ofEpochSecond(from)}"
   }
 
@@ -138,15 +139,17 @@ class Ingester(
     * that Algolia indexed later than the new items job's overlap.
     */
   private def settle(): String = {
-    val now = Instant.now()
-    val from = now.minus(Duration.ofHours(3)).getEpochSecond
-    val to = now.minus(Duration.ofHours(2)).getEpochSecond
+    val to = Instant.now().minus(Duration.ofHours(2)).getEpochSecond
+    // Continues where the last run ended: runs are more than an hour apart (fixed delay, and other jobs on the
+    // same thread), and a failed run is retried. After a long downtime, the new items job reads the rest.
+    val from = repo.getState(SettleCursor).getOrElse(to - 3600).max(to - maxSettleSeconds)
     var count = 0
     algolia.itemsCreatedBetween(from, Some(to)) { hits =>
       repo.upsert(hits.map(_.toItem))
       count += hits.size
     }
-    s"$count items"
+    repo.setState(SettleCursor, to)
+    s"$count items since ${Instant.ofEpochSecond(from)}"
   }
 
   private def deleteOld(): String = {
@@ -166,6 +169,10 @@ object Ingester {
   private val Retention = "retention"
 
   private val NewItemsCursor = "new_items_cursor"
+  private val SettleCursor = "settle_cursor"
+
+  /** The settle job reads at most this much at once */
+  private val maxSettleSeconds = 24 * 3600L
 
   private val overlapSeconds = 5 * 60L
 

@@ -67,7 +67,8 @@ class ItemRepo(db: Db) {
     if (updates.isEmpty)
       0
     else
-      db.transaction(updateScoresIn(_, updates))
+      // Last update of each story: a story twice would get two full-text index rows (or fail)
+      db.transaction(updateScoresIn(_, updates.groupMapReduce(_.id)(identity)((_, b) => b).values.toList))
 
   private def updateScoresIn(conn: Connection, updates: Seq[ScoreUpdate]): Int = {
     val sql = s"SELECT id, score, num_comments, title FROM story WHERE id IN (${placeholders(updates.size)})"

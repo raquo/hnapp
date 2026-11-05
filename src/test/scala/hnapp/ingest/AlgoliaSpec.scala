@@ -6,18 +6,21 @@ import io.bullet.borer.Json
 
 class AlgoliaSpec extends munit.FunSuite {
 
-  test("hits decode with nulls, missing and unknown fields") {
+  test("hits decode with nulls, missing and unknown fields, and broken hits are skipped") {
     val json =
-      """{"nbHits": 3, "page": 0, "hits": [
+      """{"nbHits": 6, "page": 0, "hits": [
         |  {"objectID": "2", "created_at_i": 1000, "_tags": ["comment"], "comment_text": "hi", "story_id": 1, "parent_id": 1, "points": null, "extra": [1]},
         |  {"objectID": "1", "created_at_i": 999, "_tags": ["story"], "title": "Show HN: x", "url": null},
-        |  {"created_at_i": 998}
+        |  {"created_at_i": 998},
+        |  {"objectID": "3"},
+        |  {"objectID": "4", "created_at_i": null},
+        |  {"objectID": "5", "created_at_i": 997, "points": "many"}
         |]}""".stripMargin
-    val response = Json.decode(json.getBytes("UTF-8")).to[Algolia.Response].value
-    assertEquals(response.nbHits, 3)
-    assertEquals(response.hits.map(_.objectID), List("2", "1", ""))
-    val items = response.hits.take(2).map(_.toItem)
-    assertEquals(items.map(i => (i.id, i.subkind)), List((2L, "comment"), (1L, "show")))
+    val page = Json.decode(json.getBytes("UTF-8")).to[Algolia.Page].value
+    assertEquals(page.nbHits, 6)
+    val hits = Algolia.validHits[Algolia.Hit](page)
+    assertEquals(hits.map(_.toItem).map(i => (i.id, i.subkind)), List((2L, "comment"), (1L, "show")))
+    assertEquals(Algolia.validHits[Algolia.ScoreHit](page).map(_.id), List(2L, 1L))
   }
 
   test("id lookups are an OR of story_<id> tags, within the request line limit") {

@@ -5,6 +5,7 @@ import hnapp.model.Item
 import hnapp.model.Story
 import hnapp.model.Text
 import io.bullet.borer.Decoder
+import io.bullet.borer.Dom
 import io.bullet.borer.Json
 import io.bullet.borer.NullOptions.given
 import io.bullet.borer.derivation.MapBasedCodecs.*
@@ -24,40 +25,40 @@ class Algolia {
 
   /** Read all items created in (from, to], newest first, in batches of up to 1000. */
   def itemsCreatedBetween(from: Long, to: Option[Long], tags: String = allTags)(onBatch: List[Hit] => Unit): Unit =
-    window[Response, Hit](from, to, tags, itemAttributes)(onBatch)
+    window[Hit](from, to, tags, itemAttributes)(onBatch)
 
   /** Like `itemsCreatedBetween`, but only fetches score, comment count and title (small responses) */
   def scoresCreatedBetween(from: Long, to: Option[Long])(onBatch: List[ScoreHit] => Unit): Unit =
-    window[ScoreResponse, ScoreHit](from, to, "story", scoreAttributes)(onBatch)
+    window[ScoreHit](from, to, "story", scoreAttributes)(onBatch)
 
   /** Current score, comment count and title of these stories, in requests of up to `maxIdsPerRequest` ids.
     * Ids that Algolia doesn't have as a story are left out: dead and deleted stories, and jobs and polls,
     * which have no `story_<id>` tag.
     */
   def scoresOf(ids: Seq[Long]): List[ScoreHit] =
-    byIds[ScoreResponse, ScoreHit](ids, "story", scoreAttributes)
+    byIds[ScoreHit](ids, "story", scoreAttributes)
 
   /** Like `scoresOf`, but whole stories */
   def storiesOf(ids: Seq[Long]): List[Hit] =
-    byIds[Response, Hit](ids, "story", itemAttributes)
+    byIds[Hit](ids, "story", itemAttributes)
 
-  private def byIds[R <: HitsPage[H]: Decoder, H <: BaseHit](ids: Seq[Long], kindTags: String, attributes: String): List[H] =
+  private def byIds[H <: BaseHit: Decoder](ids: Seq[Long], kindTags: String, attributes: String): List[H] =
     ids.distinct.grouped(maxIdsPerRequest).toList.flatMap { group =>
-      val hits = fetch[R](List(
+      val page = fetch(List(
         "tags" -> idTags(kindTags, group),
         "attributesToRetrieve" -> attributes,
         "hitsPerPage" -> group.size.toString
-      )).hits
+      ))
       Thread.sleep(pageDelayMillis)
-      hits.filter(_.objectID.toLongOption.isDefined)
+      validHits[H](page)
     }
 
   /** Algolia returns at most 1000 hits per query, so we page backwards in time by `created_at_i`
     * instead of using Algolia's `page` param. Batches may overlap by a few items.
     *
-    * Hits without a numeric id are skipped, so that a single broken item can't stop ingestion.
+    * Broken hits are skipped (see `validHits`), so that a single broken item can't stop ingestion.
     */
-  private def window[R <: HitsPage[H]: Decoder, H <: BaseHit](
+  private def window[H <: BaseHit: Decoder](
     from: Long,
     to: Option[Long],
     tags: String,
@@ -68,22 +69,22 @@ class Algolia {
     @tailrec
     def loop(before: Option[Long]): Unit = {
       val filters = (s"created_at_i>$from" :: before.map(b => s"created_at_i<=$b").toList).mkString(",")
-      val response = fetch[R](List(
+      val page = fetch(List(
         "tags" -> tags,
         "numericFilters" -> filters,
         "attributesToRetrieve" -> attributes,
         "hitsPerPage" -> maxHitsPerPage.toString
       ))
-      val batch = response.hits
-      val (valid, invalid) = batch.partition(_.objectID.toLongOption.isDefined)
-      if (invalid.nonEmpty) {
-        System.err.println(s"${Instant.now()} skipped ${invalid.size} Algolia hits without a numeric id: ${invalid.take(3)}")
-      }
+      val valid = validHits[H](page)
       if (valid.nonEmpty) {
         onBatch(valid)
       }
-      if (batch.nonEmpty && response.nbHits > batch.size) {
-        val oldest = batch.map(_.created_at_i).min
+      if (page.hits.nonEmpty && page.nbHits > page.hits.size) {
+        if (valid.isEmpty) {
+          // Without a valid hit, there's no time to continue from. Fail instead of skipping the rest of the window.
+          throw new AlgoliaError(s"No valid hits in a page of ${page.hits.size} before ${before.getOrElse("now")}")
+        }
+        val oldest = valid.map(_.created_at_i).min
         // Avoid an endless loop if 1000+ items had the same timestamp (never happens in practice)
         val nextBefore =
           if (before.contains(oldest))
@@ -97,7 +98,7 @@ class Algolia {
     loop(to)
   }
 
-  private def fetch[R: Decoder](params: List[(String, String)]): R = {
+  private def fetch(params: List[(String, String)]): Page = {
     val url = (params ++ fixedParams)
       .map((k, v) => s"$k=${URLEncoder.encode(v, StandardCharsets.UTF_8)}")
       .mkString(baseUrl + "?", "&", "")
@@ -106,7 +107,7 @@ class Algolia {
       val body = new String(response.body(), StandardCharsets.UTF_8).take(500)
       throw new AlgoliaError(s"Algolia responded with HTTP ${response.statusCode()} to $url: $body")
     }
-    Json.decode(response.body()).to[R].value
+    Json.decode(response.body()).to[Page].value
   }
 }
 
@@ -137,15 +138,8 @@ object Algolia {
 
     def created_at_i: Long
 
-    /** Algolia.window only returns hits with a numeric objectID */
+    /** Algolia only returns hits with a numeric objectID, see `validHits` */
     def id: Long = objectID.toLong
-  }
-
-  sealed trait HitsPage[H] {
-
-    def hits: List[H]
-
-    def nbHits: Int
   }
 
   final case class Hit(
@@ -216,8 +210,6 @@ object Algolia {
     }
   }
 
-  final case class Response(hits: List[Hit], nbHits: Int) extends HitsPage[Hit]
-
   final case class ScoreHit(
     objectID: String = "",
     created_at_i: Long,
@@ -226,13 +218,30 @@ object Algolia {
     num_comments: Option[Int] = None
   ) extends BaseHit
 
-  final case class ScoreResponse(hits: List[ScoreHit], nbHits: Int) extends HitsPage[ScoreHit]
+  /** Hits of the page that decode as H, and have a numeric id. The others are skipped (and logged), e.g. a hit
+    * without `created_at_i`, or with a field of the wrong type, which would otherwise fail the whole page,
+    * and with it the job, on every retry.
+    */
+  private[ingest] def validHits[H <: BaseHit: Decoder](page: Page): List[H] = {
+    val decoded = page.hits.map(hit => hit -> Json.transEncode(hit).transDecode.to[H].valueEither)
+    val valid = decoded.collect { case (_, Right(h)) if h.objectID.toLongOption.isDefined => h }
+    if (valid.size < decoded.size) {
+      val examples = decoded.collect {
+        case (hit, Left(e)) => s"${e.getMessage} in ${hit.toString.take(300)}"
+        case (hit, Right(h)) if h.objectID.toLongOption.isEmpty => s"no numeric id in ${hit.toString.take(300)}"
+      }.take(3)
+      System.err.println(s"${Instant.now()} skipped ${decoded.size - valid.size} broken Algolia hits, e.g. ${examples.mkString("; ")}")
+    }
+    valid
+  }
+
+  /** A page of search results. Hits are decoded one by one, see `validHits`. */
+  final case class Page(hits: List[Dom.Element], nbHits: Int)
 
   // NullOptions: Algolia sends `null` for missing values. Unknown fields are skipped, missing ones use the defaults.
   given Decoder[Hit] = deriveDecoder
-  given Decoder[Response] = deriveDecoder
   given Decoder[ScoreHit] = deriveDecoder
-  given Decoder[ScoreResponse] = deriveDecoder
+  given Decoder[Page] = deriveDecoder
 
   class AlgoliaError(message: String) extends Exception(message)
 

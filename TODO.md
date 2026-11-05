@@ -91,6 +91,14 @@ Verified:
   A rollback after a timeout is no longer interrupted by the time limit, and a connection that fails to roll
   back is closed instead of leaked. API requests time out after 30 s including the body (`HttpRequest.timeout`
   only covers the headers, so a stalled body could hang all ingest jobs).
+- Nov 4: error handling review (not deployed yet). The settle job now keeps a cursor: it used a fixed 2–3 h
+  window, but its runs are more than an hour apart (fixed delay, plus waiting for other jobs on the ingester
+  thread), so items in the gaps were never re-read, nor were the ones of a failed run. The new items cursor no
+  longer moves past now (one item with a future timestamp would have stopped the job until then). A score update
+  for the same story twice in one call is applied once (it gave the story two full-text index rows).
+  Algolia hits are decoded one by one (via borer's Dom), and broken ones are skipped and logged: a hit without
+  `created_at_i`, or with a field of the wrong type, used to fail the whole page, and the job on every retry.
+  A page with no valid hits at all fails the job, rather than skipping the rest of the window.
 
 Open:
 - [ ] Measure on a real Fly volume (16 MiB/s): cold start working set, worst queries. The worst known now:
