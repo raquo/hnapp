@@ -77,12 +77,12 @@ Verified:
   Found in the new app: the 48 h score refresh misses stories that HN puts back on the front page later
   (second chance pool), e.g. "Postgres 19 is late…" 206 points here, 844 on HN, so it's missing from `score>500`;
   and a 945-point story (49879645, Sep 28) is missing, presumably dead when ingested and restored later.
-- Nov 4: scores of older stories (not deployed yet): a front page job (every 5 min: HN API `topstories`, then the
+- Nov 4: scores of older stories: a front page job (every 5 min: HN API `topstories`, then the
   first 200 ids older than 48 h from Algolia by `story_<id>` tags, and stories we don't have) and a daily sweep of
   stories 2–10 days old. Also less often: scores every 20 min instead of 5, new items every 90 s instead of 60.
   Request costs in README.md (~1,800 requests and ~70 MB a day, down from ~3,200 and ~160 MB). Locally on the Nov 2 DB copy: the first front page run changed
   211 of 242 older stories (e.g. "Postgres 19 is late…" 206 → 844 points).
-- Nov 4: concurrency review (not deployed yet). Jetty now runs on platform threads (up to 64): a virtual thread
+- Nov 4: concurrency review. Jetty now runs on platform threads (up to 64): a virtual thread
   holds its carrier while SQLite runs, and Fly's 1 CPU means one carrier, so one slow search (up to 7 s) held up
   every request, cached ones and `/status` included (reproduced locally with parallelism 1). A search's queries
   now share one connection and one read transaction (one consistent snapshot, one wait for the pool). The search
@@ -91,7 +91,7 @@ Verified:
   A rollback after a timeout is no longer interrupted by the time limit, and a connection that fails to roll
   back is closed instead of leaked. API requests time out after 30 s including the body (`HttpRequest.timeout`
   only covers the headers, so a stalled body could hang all ingest jobs).
-- Nov 4: error handling review (not deployed yet). The settle job now keeps a cursor: it used a fixed 2–3 h
+- Nov 4: error handling review. The settle job now keeps a cursor: it used a fixed 2–3 h
   window, but its runs are more than an hour apart (fixed delay, plus waiting for other jobs on the ingester
   thread), so items in the gaps were never re-read, nor were the ones of a failed run. The new items cursor no
   longer moves past now (one item with a future timestamp would have stopped the job until then). A score update
@@ -109,11 +109,17 @@ Verified:
   reads nothing, without failing (HN may be down). `/status` goes by the age of the newest item read, not the last job success.
   Hits without a kind in `_tags` are skipped and logged, instead of being stored as stories (none in a sample of 1000
   of each kind). Null `points` and `num_comments` are only normal on comments and jobs, which the score jobs don't read.
+- Nov 5: deployed the Nov 4 changes (commit 10038f2, release v5). Clean shutdown and restart, all 6 jobs ran (first front page
+  run changed 169 of 200 older stories; sweep 442 of 8,083 in 3.6 s). 23 read-only checks against new.hnapp.com pass: `/health`, `/status`,
+  pages, static assets, Atom and JSON feeds, ETag / 304, filters, paging, page cap, error pages, raw `|{}^`, http → https, www redirect, 22 query
+  shapes, 8 parallel searches. Top 30 on HN: scores within 2 points. RSS 93 MB (peak so far), swap barely used. Warm cache only:
+  not a cold query or memory-pressure test.
+- Nov 5: `ERROR` and `INGEST` log markers, see README.md (not deployed yet).
 
 Open:
 - [ ] Confirm that `-XX:+ExitOnOutOfMemoryError` works in the native image: tested on HotSpot only (exit code 3), GraalVM
-  documents it since 22.2. Check the logs for a rejected flag on the next deploy; the exit code needs to be non-zero for
-  Fly to restart the app. To test it for real, run the image with a low `-Xmx`.
+  documents it since 22.2. The deployed native image starts with the flag and logs no rejection (Nov 5), but the exit
+  code needs to be non-zero for Fly to restart the app. To test it for real, run the image with a low `-Xmx`.
 - [ ] Confirm that a request auto-starts the machine after it crash-loops: `max_retries` (10 within 5 minutes) leaves
       it stopped, and Fly's docs don't say if `auto_start_machines` covers a machine stopped this way.
 - [ ] Health monitoring in general: nothing tells us when something breaks. Possibly from the home server, e.g.
@@ -187,6 +193,13 @@ so it most likely moved to the encoded URL (`score>40` hadn't been fetched since
 (`score>200`) kept requesting the raw URLs after their 301s; Gofeed got its first 301 at 23:03. On shared IPv4, Fly has to parse HTTP
 to route, so the fix needs a dedicated IPv4 (~$2/month): port 80 as raw TCP to a second port in the app that
 answers everything with a 301 to `HNAPP_HOST_NAME` + the path, percent-encoded. Not done yet.
+
+Readiness check, Nov 5: **the old server's 301 for raw URLs is no longer active**: raw `>`, `<` and `"` all get a 200 there, and
+`hnapp.py` in `~/code/misc/hnapp` has no such code. To decide: raw `>` (dedicated IPv4 and a port 80 handler, or accept losing those feeds).
+`robots.txt` here no longer has the old `Disallow: /rss`. `/bare` is a 200 on the old server, its use is not checked (needs the raw nginx logs).
+Checked OK: feed entry ids match the old app's (rust 30 of 30, `score>300` 28 of 30), same JSON keys, 400 sampled log queries replayed at 5 per
+second (14x the logged rate), warm: p99 0.31 s, 102 MB peak RSS, no new swap, 9 400s, all sampled `host:` or empty queries at page > 10, as designed.
+After the cutover, rolling back has a catch: clients that saved the http → https 301 would hit the old server, which has no https.
 
 Before (nothing changes for users):
 1. CAA on hnapp.com: `0 issue "letsencrypt.org"`. It also covers all subdomains (new., www.), so first check

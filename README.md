@@ -68,6 +68,9 @@ since HN may be down: they read the same items again next time. Running out of m
 process (`-XX:+ExitOnOutOfMemoryError` in the `Dockerfile`), and Fly restarts it (`on-failure`, up to 10 times within 5 minutes).
 Other fatal errors don't end it: Jetty logs them and responds with a 500, and a job logs them and runs again next time.
 
+Log lines have markers to search for: `ERROR` on the app's failures, `INGEST` on the ingestion jobs' messages, both on a
+failed job. Case-sensitive. A request URL can contain these words too, and stack trace lines have no marker.
+
 Algolia was chosen over the official HN API, which the old version scraped item by item: one Algolia request
 returns up to 1000 items with current points, comment counts and story titles. The HN API is only used for the
 list of front page ids, whose scores then come from Algolia in one request of up to 200 ids. Dead and deleted items are not

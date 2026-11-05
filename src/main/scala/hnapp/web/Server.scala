@@ -117,7 +117,7 @@ class Server(config: Config, search: Search, views: Views, healthCheck: () => (B
         case _: Search.TooSlow =>
           errorResponse(503, "503 – This search timed out (probably due to query complexity). This is not expected in normal use. Please email me the query.", searchQuery(rawQuery))
         case NonFatal(e) =>
-          System.err.println(s"Error handling $path ${rawQuery.getOrElse("")}:")
+          System.err.println(s"${Instant.now()} ERROR handling $path ${rawQuery.getOrElse("")}: $e")
           e.printStackTrace()
           errorResponse(500, "500 – Internal Server Error", searchQuery(rawQuery))
       }

@@ -241,7 +241,7 @@ object Algolia {
       result.fold(e => Some(e.getMessage), _.problem).map(problem => s"$problem in ${hit.toString.take(300)}")
     }
     if (problems.nonEmpty) {
-      System.err.println(s"${Instant.now()} skipped ${problems.size} broken Algolia hits, e.g. ${problems.take(3).mkString("; ")}")
+      System.err.println(s"${Instant.now()} ERROR INGEST skipped ${problems.size} broken Algolia hits, e.g. ${problems.take(3).mkString("; ")}")
     }
     decoded.collect { case (_, Right(h)) if h.problem.isEmpty => h }
   }

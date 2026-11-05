@@ -9,6 +9,7 @@ import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
+import java.time.Instant
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -129,7 +130,7 @@ class Db(path: String, poolSize: Int) {
       true
     } catch {
       case e: SQLException =>
-        System.err.println(s"Closing a database connection that failed to roll back: $e")
+        System.err.println(s"${Instant.now()} ERROR closing a database connection that failed to roll back: $e")
         false
     } finally {
       deadline.set(previous)

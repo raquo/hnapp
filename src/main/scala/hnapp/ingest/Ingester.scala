@@ -62,13 +62,13 @@ class Ingester(
     try {
       val summary = job
       lastSuccess.put(name, Instant.now())
-      println(s"${Instant.now()} ingest $name: $summary in ${System.currentTimeMillis() - startTime}ms")
+      println(s"${Instant.now()} INGEST $name: $summary in ${System.currentTimeMillis() - startTime}ms")
     } catch {
       case _: InterruptedException =>
-        println(s"${Instant.now()} ingest $name: interrupted, shutting down")
+        println(s"${Instant.now()} INGEST $name: interrupted, shutting down")
       // Catch everything: an exception would cancel all future runs of the job
       case e: Throwable =>
-        System.err.println(s"${Instant.now()} ingest job $name failed:")
+        System.err.println(s"${Instant.now()} ERROR INGEST $name failed: $e")
         e.printStackTrace()
     }
   }
