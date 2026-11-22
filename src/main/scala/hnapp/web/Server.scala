@@ -160,20 +160,6 @@ class Server(config: Config, search: Search, views: Views, healthCheck: () => (B
         Response.text(200, "ok\n\n" + details)
       else
         Response.text(503, "ingestion is behind\n\n" + details)
-    // TEMPORARY, crash recovery tests on new.hnapp.com: commented out for hnapp.com (see notes/todo.md)
-    // case "/crash/oom" if config.hostName == Server.crashTestHostName =>
-    //   var chunks = List.empty[Array[Byte]]
-    //   while (true) {
-    //     chunks = new Array[Byte](1024 * 1024) :: chunks
-    //   }
-    //   Response.text(200, s"${chunks.size} chunks\n")
-    // case "/crash/stack-overflow" if config.hostName == Server.crashTestHostName =>
-    //   def recurse(depth: Int): Int = recurse(depth + 1) + 1
-    //   Response.text(200, s"${recurse(0)}\n")
-    // case "/crash/exit" if config.hostName == Server.crashTestHostName =>
-    //   Runtime.getRuntime.halt(1)
-    //   Response.text(200, "still here\n")
-    // END TEMPORARY
     case _ =>
       staticFile(path).getOrElse(errorResponse(404, "404 – Page Not Found", params.get("q")))
   }
@@ -356,7 +342,4 @@ object Server {
     * Styles aren't restricted, because the pages use `style` attributes.
     */
   private val contentSecurityPolicy = "script-src 'self'; object-src 'none'; base-uri 'none'"
-
-  // TEMPORARY: the crash routes only work on this host, in case they're deployed to hnapp.com by mistake
-  // private val crashTestHostName = "https://new.hnapp.com"
 }

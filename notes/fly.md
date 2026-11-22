@@ -1,6 +1,6 @@
 # Fly.io
 
-App `hnapp`, region `yyz`, one 256 MB machine with the `hnapp_data` volume (2 GB) at `/data`. hnapp.com, www.hnapp.com, new.hnapp.com and hnapp.fly.dev all reach the same machine.
+App `hnapp`, region `yyz`, one 256 MB machine with the `hnapp_data` volume (2 GB) at `/data`. hnapp.com, www.hnapp.com and hnapp.fly.dev all reach the same machine.
 
 - Deploy from your own computer (no CI): `fly deploy --remote-only --ha=false`. Always `--ha=false`: the SQLite DB is on the machine's volume, so there must be exactly one machine. `--remote-only` builds the native image on Fly's amd64 builder (a few minutes).
 - Rollback: `fly releases --image` lists the images, then `fly deploy --image registry.fly.io/hnapp:<tag>`.
