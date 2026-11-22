@@ -10,7 +10,7 @@ final case class Config(
   itemsPerPage: Int,
   /** Requests for pages after this one are rejected (only bots go that deep) */
   maxPage: Int,
-  /** Items older than this are deleted. 60 days by default, see CONSTRAINTS.md. */
+  /** Items older than this are deleted. 60 days by default, see notes/constraints.md. */
   retentionDays: Int,
   /** How long to cache search results */
   cacheTtlSeconds: Int,

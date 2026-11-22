@@ -124,7 +124,7 @@ class ItemRepo(db: Db) {
 
   def optimize(): Unit = db.optimize()
 
-  /** Cheap enough for the /status page, which anyone can request: doesn't count comments, and reads only the first and last rows (see CONSTRAINTS.md) */
+  /** Cheap enough for the /status page, which anyone can request: doesn't count comments, and reads only the first and last rows (see notes/constraints.md) */
   def stats(): Stats = db.withConnection { conn =>
     def long(sql: String): Option[Long] = select(conn, sql, Nil)(optLong(_, 1)).headOption.flatten
     def created(table: Table[?], order: String) = long(s"SELECT created_at FROM ${table.name} ORDER BY id $order LIMIT 1")

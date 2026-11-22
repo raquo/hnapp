@@ -160,7 +160,7 @@ class Server(config: Config, search: Search, views: Views, healthCheck: () => (B
         Response.text(200, "ok\n\n" + details)
       else
         Response.text(503, "ingestion is behind\n\n" + details)
-    // TEMPORARY, crash recovery tests on new.hnapp.com: commented out for hnapp.com (see TODO.md)
+    // TEMPORARY, crash recovery tests on new.hnapp.com: commented out for hnapp.com (see notes/todo.md)
     // case "/crash/oom" if config.hostName == Server.crashTestHostName =>
     //   var chunks = List.empty[Array[Byte]]
     //   while (true) {

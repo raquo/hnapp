@@ -102,7 +102,7 @@ object SqlBuilder {
     * A group that mixes words with other terms, e.g. `author:dang | zstd`, fits none of these, so the query is
     * split first, see `split`.
     *
-    * See CONSTRAINTS.md for measurements.
+    * See notes/constraints.md for measurements.
     */
   private def plan(table: Table[?], groups: List[Group]): Sql = {
     val t = table.name

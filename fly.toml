@@ -1,8 +1,8 @@
-# Fly.io config, see README.md "Deployment"
+# Fly.io config, see notes/fly.md
 # Exactly one machine: the SQLite DB is on its volume. Deploy with: fly deploy --ha=false
 app = "hnapp"
 primary_region = "yyz"
-# Insurance against an OOM kill; normally unused (see CONSTRAINTS.md).
+# Insurance against an OOM kill; normally unused (see notes/constraints.md).
 # Must come before the first [section], or TOML puts it in that section.
 swap_size_mb = 128
 

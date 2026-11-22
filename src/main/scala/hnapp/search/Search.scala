@@ -17,7 +17,7 @@ final case class SearchResults(
 }
 
 /** Runs searches against the database, with results cached for a short time.
-  * Bots and RSS readers request the same few feeds over and over. See CONSTRAINTS.md.
+  * Bots and RSS readers request the same few feeds over and over. See notes/constraints.md.
   */
 class Search(repo: ItemRepo, config: Config) {
 

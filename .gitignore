@@ -1,3 +1,9 @@
+# macOS
+.DS_Store
+
+# IDEs
+.idea/
+.vscode/
 
 # Scala
 .bsp/
@@ -9,13 +15,10 @@ target/
 project/target/
 project/project/
 
-# IDEs
-.idea/
-.vscode/
-
-# Data & logs
-*.log
-data/
-
 # Downloaded by SourceDownloader in build.sbt
 .downloads/
+
+# DB data when running locally w/o docker
+data/
+
+

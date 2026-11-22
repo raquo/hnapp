@@ -10,7 +10,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
-/** Copies recent HN items from Algolia into the database, and deletes old ones. See README.md.
+/** Copies recent HN items from Algolia into the database, and deletes old ones. See notes/ingestion.md.
   *
   * All jobs run on a single thread, so they never overlap. All writes are idempotent,
   * so running two instances at once (e.g. during a deploy) is harmless.
