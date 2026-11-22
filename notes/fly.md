@@ -7,7 +7,7 @@ App `hnapp`, region `yyz`, one 256 MB machine with the `hnapp_data` volume (2 GB
 - fly.toml: top-level keys like `swap_size_mb` must come before the first `[section]`, otherwise TOML puts them in that section and Fly silently ignores them.
 - The image has `gzip` but no `sqlite3` CLI and no `ps`.
 - Memory: `fly ssh console -C "sh -c '...'"` and read `/proc/meminfo`, and `/proc/<pid>/status` (VmRSS, VmHWM, VmSwap, Threads) of the process whose `/proc/<pid>/cmdline` contains `/app/hnapp`. Normal: ~50–100 MB RSS, swap (128 MB) barely used.
-- No volume snapshots (off for `hnapp_data`): all the data can be refetched from Algolia (~10 minutes for 60 days).
+- No volume snapshots (off for `hnapp_data`): all the data can be refetched from Algolia (~10 minutes for 60 days, so ~15 for 90).
 - Copying the DB to your computer: see [copy-db.md](copy-db.md).
 
 

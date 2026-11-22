@@ -11,7 +11,7 @@ All jobs run on one thread and only upsert, so two instances at once (e.g. durin
 | front page | 5 min | The same for stories older than 48 h on HN's front page and next pages (`topstories`, the first 200 such ids, by `story_<id>` tags). HN's second chance pool puts some stories there days later. Also adds the ones we don't have (e.g. dead when ingested, restored later). |
 | sweep | 1 day | The same for stories 2–10 days old. Older stories keep their last values, unless they make the front page. |
 | settle | 1 h | Re-reads items once they are 2 h old (HN's edit window has closed), from a cursor where the last run ended. |
-| retention | 1 h | Deletes items older than `HNAPP_RETENTION_DAYS` (60). |
+| retention | 1 h | Deletes items older than `HNAPP_RETENTION_DAYS` (90). |
 
 About 1,800 requests and 70 MB a day (Nov 4), with `attributesToRetrieve` limited to what each job needs.
 

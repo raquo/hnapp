@@ -10,7 +10,7 @@ final case class Config(
   itemsPerPage: Int,
   /** Requests for pages after this one are rejected (only bots go that deep) */
   maxPage: Int,
-  /** Items older than this are deleted. 60 days by default, see notes/constraints.md. */
+  /** Items older than this are deleted. 90 days by default, see notes/constraints.md. */
   retentionDays: Int,
   /** How long to cache search results */
   cacheTtlSeconds: Int,
@@ -34,7 +34,7 @@ object Config {
       dbPath = env("HNAPP_DB_PATH").getOrElse("data/hnapp.db"),
       itemsPerPage = int("HNAPP_ITEMS_PER_PAGE", 30),
       maxPage = int("HNAPP_MAX_PAGE", 10),
-      retentionDays = int("HNAPP_RETENTION_DAYS", 60),
+      retentionDays = int("HNAPP_RETENTION_DAYS", 90),
       cacheTtlSeconds = int("HNAPP_CACHE_TTL_SECONDS", 60),
       cacheMaxBytes = int("HNAPP_CACHE_MAX_MB", 32) * 1024L * 1024L,
       searchTimeLimitMillis = int("HNAPP_SEARCH_TIME_LIMIT_MS", 7000),

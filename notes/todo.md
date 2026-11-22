@@ -5,7 +5,7 @@ hnapp v3 is a Scala 3 port of the old hnapp (`~/code/misc/hnapp`, Python/Flask) 
 
 ## Decisions
 
-- SQLite file on a Fly volume, in one 256 MB machine. Keep 60 days of data (hourly retention job).
+- SQLite file on a Fly volume, in one 256 MB machine. Keep 90 days of data (`HNAPP_RETENTION_DAYS`, hourly retention job).
 - Ingest from Algolia in bulk, no periodic full refresh: see [ingestion.md](ingestion.md).
 - Result cache in RAM (60 s), so bots and RSS readers don't re-run the same query every few seconds.
 - Raw `<`, `>`, `"` in old feed URLs stay broken (Fly's proxy rejects them; a dedicated IPv4 to work around it isn't worth it). Only a handful of users had feeds with these unescaped characters. 301 redirect prior to the migration didn't work (except possibly for Inoreader)
@@ -17,7 +17,6 @@ hnapp v3 is a Scala 3 port of the old hnapp (`~/code/misc/hnapp`, Python/Flask) 
 
 - [ ] Health monitoring: nothing tells us when something breaks. Possibly from the home server, e.g. polling `/status` and looking for `ERROR` in the logs.
 - [ ] Measure on the real Fly volume (16 MiB/s): cold start working set, worst queries. The worst known now: `score>2000` and `ai score>500`, ~17–23 MB (see [constraints.md](constraints.md)).
-- [ ] Later: keep 90 days instead of 60 (`HNAPP_RETENTION_DAYS`). Raising it on an existing DB doesn't backfill the older days (the new items cursor is already at "now"): also backfill when the oldest item is much newer than the retention start, or rebuild the DB.
 - [ ] Stories that were dead when ingested and restored later, and never make the front page, are never fetched (e.g. 49879645).
 - [ ] Merged threads: when dang moves comments to another story, Algolia keeps the old `story_id` / `story_title` on replies that didn't change themselves, so they show the old story (seen 50335602 → 50335615). Maybe: when a story's comment count drops a lot, re-read its top-level comments and move their subthreads by `parent_id`.
 - [ ] Dead and deleted items: maybe delete our stories missing from a fully read window (fewer than 1000 hits per request) during the 48 h score refresh.

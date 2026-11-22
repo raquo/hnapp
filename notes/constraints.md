@@ -20,19 +20,19 @@ The page cache is what makes queries fast: a page of the file that is in it cost
 
 **CPU: 1 shared core.** Jetty runs on platform threads (up to 64), not virtual threads: a virtual thread holds its carrier while SQLite runs, and with one carrier, one slow search held up every request.
 
-**Data size.** About 11–12K items per day, mostly comments. 60 days: ~520 MB, ~60K stories. 90 days (tested for headroom): 672 MB (comments 457, comment index 149, stories 24).
+**Data size.** About 11–12K items per day, mostly comments. 60 days: ~520 MB, ~60K stories. 90 days: 672 MB (comments 457, comment index 149, stories 24).
 
 So the file is 3–4× the RAM left for caching it. That's fine as long as the queries people actually run keep touching the same small part of it: at 90 days with RAM capped at 128 MB, the 300 most requested queries read 87 MB once, then nothing on repeat. All 12,254 distinct queries from the old logs read 170–200 MB.
 
 
 ## What we do about it
 
-### Retention: 60 days (`HNAPP_RETENTION_DAYS`)
+### Retention: 90 days (`HNAPP_RETENTION_DAYS`)
 Nobody subscribes to old results; the feeds are about new items. Older items are deleted hourly.
 
 Deleting doesn't scan the table: HN ids grow over time, so the job walks the table from its oldest row to the first row that is new enough, and deletes everything below that id. This reads only the rows being deleted, and needs no index on `created_at`.
 
-Raising retention on an existing DB doesn't fetch the older days (see [todo.md](todo.md)).
+Raising retention on an existing DB doesn't fetch the older days: the new items cursor is already at "now", so the DB grows to the new window over time instead (from 60 to 90 days: nothing is deleted for 30 days). Rebuild the DB to have them at once.
 
 ### Stories and comments in separate tables, stored in id order
 In SQLite a table is stored in order of its integer primary key. With the HN id as the key, "newest first" is reading the table backwards from the end, which stops after one page of matches. Separate tables mean that a story-only query reads the ~24 MB stories table instead of a table that is mostly comments. That matters because the most popular feeds are story-only: `score>100`, `type:show`, `host:github.com`.
