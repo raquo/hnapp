@@ -10,10 +10,10 @@ import scala.util.Using
 /** Dev tool: runs real queries against a database, slowest first, with SQLite's query plans.
   * Optionally writes the ids found for each query, to compare the results before and after a change.
   *
-  * Input: output of `top_queries.py --tabs` (see ~/code/misc/hnapp/tools/LOG-ANALYSIS.md).
+  * Input: a TSV with the request count, subscriber count and query in columns 1, 2 and 6 (see notes/todo.md).
   *
   * {{{
-  * HNAPP_DB_PATH=… sbt "Test/runMain hnapp.QueryBench top300.tsv [page] [showPlansSlowerThanMs] [idsOutFile]"
+  * HNAPP_DB_PATH=… sbt "Test/runMain hnapp.search.QueryBench top300.tsv [page] [showPlansSlowerThanMs] [idsOutFile]"
   * }}}
   */
 object QueryBench {

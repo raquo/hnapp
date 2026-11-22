@@ -1,8 +1,8 @@
 # Fly.io
 
-App `hnapp`, region `yyz`, one 256 MB machine with the `hnapp_data` volume (2 GB) at `/data`. hnapp.com, www.hnapp.com and hnapp.fly.dev all reach the same machine.
+App `hnapp`, region `yyz`, one 256 MB machine with the `hnapp_data` volume (2 GB) at `/data` (`[mounts]` in `fly.toml`). The DB is `/data/hnapp.db` (`HNAPP_DB_PATH`, set in the `Dockerfile`). hnapp.com, www.hnapp.com and hnapp.fly.dev all reach the same machine.
 
-- Deploy from your own computer (no CI): `fly deploy --remote-only --ha=false`. Always `--ha=false`: the SQLite DB is on the machine's volume, so there must be exactly one machine. `--remote-only` builds the native image on Fly's amd64 builder (a few minutes).
+- Deploy with `fly deploy --ha=false`, run on your computer (nothing deploys automatically, e.g. on a push). Always `--ha=false`: the SQLite DB is on the machine's volume, so there must be exactly one machine. The native image is built on Fly's amd64 remote builder (flyctl's default, a few minutes). The Docker build runs the tests first, so a failing test stops the deploy before it touches the machine.
 - Rollback: `fly releases --image` lists the images, then `fly deploy --image registry.fly.io/hnapp:<tag>`.
 - fly.toml: top-level keys like `swap_size_mb` must come before the first `[section]`, otherwise TOML puts them in that section and Fly silently ignores them.
 - The image has `gzip` but no `sqlite3` CLI and no `ps`.

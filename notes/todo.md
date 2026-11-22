@@ -34,4 +34,4 @@ HNAPP_DB_PATH=data/hnapp.db sbt "Test/runMain hnapp.search.QueryBench top300.tsv
 
 `HNAPP_RETENTION_DAYS=2` for a quick local start, `HNAPP_INGEST_ENABLED=false` to fetch nothing. Tests use their own temp DBs and need no Algolia data. Configuration: env vars, see `Config.scala`.
 
-`QueryBench` input comes from `top_queries.py --tabs` in `~/code/misc/hnapp/tools/` (see `LOG-ANALYSIS.md` there). Its `idsOut` file can be diffed between two runs, to check that a change to `SqlBuilder` keeps the results.
+`QueryBench` input: a TSV with the request count, subscriber count and query in columns 1, 2 and 6, one query per line (lines that don't start with a number are skipped). `top300.tsv`, the 300 most requested queries from the old app's logs, was made with `top_queries.py --tabs` from the old app's log tools, which aren't in this repo. Its `idsOut` file can be diffed between two runs, to check that a change to `SqlBuilder` keeps the results.
