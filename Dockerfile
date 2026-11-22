@@ -14,7 +14,8 @@ COPY project/build.properties project/plugins.sbt project/
 # --server: sbt 2 defaults to the thin client, which is pointless (and flaky) in a one-shot build
 RUN sbt --server -batch update
 COPY src src
-RUN sbt --server -batch assembly
+# A failing test fails the build, so a deploy stops before it touches the running machine
+RUN sbt --server -batch testFull assembly
 
 # --- 2. Native binary ---
 # Flags come from src/main/resources/META-INF/native-image/
